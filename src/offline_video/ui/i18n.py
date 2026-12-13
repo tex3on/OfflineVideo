@@ -315,7 +315,7 @@ STRINGS: dict[str, dict[str, str]] = {
 
     # About Dialog
     "about.title": {"ru": "О программе OfflineVideo", "en": "About OfflineVideo"},
-    "about.version": {"ru": "Версия 1.0.0", "en": "Version 1.0.0"},
+    "about.version": {"ru": "Версия 1.0.1", "en": "Version 1.0.1"},
     "about.desc": {
         "ru": "Локальный офлайн-проигрыватель фильмов и сериалов для Windows и macOS с сохранением позиции, закладками и субтитрами.",
         "en": "Standalone offline movie and series player for Windows and macOS with position memory, bookmarks, and subtitles.",
