@@ -554,12 +554,13 @@ def test_regression_subtitle_style_popover_debounces_sqlite_and_diff_updates_mpv
 
         s1 = SubtitleStyle(font_size=26, text_color="#F2F0EC", back_opacity=55, bottom_margin_pct=10, delay_sec=0.0)
         engine.apply_subtitle_style(s1)
-        assert len(fake_mpv.writes) == 6
+        assert len(fake_mpv.writes) == 7
 
         fake_mpv.writes.clear()
-        s2 = SubtitleStyle(font_size=28, text_color="#F2F0EC", back_opacity=55, bottom_margin_pct=10, delay_sec=0.0)
+        s2 = SubtitleStyle(font_size=28, text_color="#F2F0EC", back_opacity=55, bottom_margin_pct=10, delay_sec=0.0, speed=0.96)
         engine.apply_subtitle_style(s2)
-        assert fake_mpv.writes == [("sub-font-size", int(28 * 1.5))]
+        assert ("sub-font-size", int(28 * 1.5)) in fake_mpv.writes
+        assert any(k == "sub-speed" and abs(v - 0.96) < 1e-4 for k, v in fake_mpv.writes)
 
         fake_mpv.writes.clear()
         engine.apply_subtitle_style(s2)

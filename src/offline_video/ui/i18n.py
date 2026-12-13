@@ -305,6 +305,8 @@ STRINGS: dict[str, dict[str, str]] = {
     "pop.back_opacity": {"ru": "Фон подложки", "en": "Backdrop Opacity"},
     "pop.bottom_margin": {"ru": "Отступ снизу", "en": "Bottom Margin"},
     "pop.sync_offset": {"ru": "Смещение (синхр.)", "en": "Sync Offset"},
+    "pop.sub_speed": {"ru": "Скорость субтитров", "en": "Subtitle Speed"},
+    "pop.reset_short": {"ru": "Сброс", "en": "Reset"},
     "next.countdown": {"ru": "Следующее через {sec} с", "en": "Up next in {sec} s"},
     "next.watch_now": {"ru": "Смотреть сейчас", "en": "Watch Now"},
     "next.cancel": {"ru": "Отмена", "en": "Cancel"},

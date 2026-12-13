@@ -878,7 +878,8 @@ class PlayerEngine(QObject):
             text_color=str(style.text_color or "#F2F0EC"),
             back_opacity=max(0, min(100, int(style.back_opacity))),
             bottom_margin_pct=max(2, min(30, int(style.bottom_margin_pct))),
-            delay_sec=max(-10.0, min(10.0, float(style.delay_sec))),
+            delay_sec=max(-300.0, min(300.0, float(style.delay_sec))),
+            speed=max(0.80, min(1.25, float(getattr(style, "speed", 1.0) or 1.0))),
         )
         self._subtitle_style = clamped
         if self._mpv is None:
@@ -904,6 +905,8 @@ class PlayerEngine(QObject):
                 self._mpv["sub-pos"] = 100 - clamped.bottom_margin_pct
             if prev is None or abs(prev.delay_sec - clamped.delay_sec) > 1e-6:
                 self._mpv["sub-delay"] = clamped.delay_sec
+            if prev is None or abs(float(getattr(prev, "speed", 1.0)) - clamped.speed) > 1e-6:
+                self._mpv["sub-speed"] = clamped.speed
             self._applied_mpv_style = clamped
         except Exception:
             pass

@@ -67,7 +67,8 @@ class SubtitleStyle:
     text_color: str = "#F2F0EC"  # "#F2F0EC" | "#F4D06F" | "#B8BEC8"
     back_opacity: int = 55       # 0..100%
     bottom_margin_pct: int = 10  # 2..30% -> mpv sub-pos = 100 - bottom_margin_pct
-    delay_sec: float = 0.0       # -10.0..+10.0s
+    delay_sec: float = 0.0       # -300.0..+300.0s
+    speed: float = 1.0           # 0.80..1.25x -> mpv sub-speed
 
     def clamped(self) -> SubtitleStyle:
         font_size = max(16, min(44, int(self.font_size)))
@@ -76,13 +77,15 @@ class SubtitleStyle:
             text_color = "#F2F0EC"
         back_opacity = max(0, min(100, int(self.back_opacity)))
         bottom_margin_pct = max(2, min(30, int(self.bottom_margin_pct)))
-        delay_sec = max(-10.0, min(10.0, round(float(self.delay_sec), 2)))
+        delay_sec = max(-300.0, min(300.0, round(float(self.delay_sec), 2)))
+        speed = max(0.80, min(1.25, round(float(getattr(self, "speed", 1.0) or 1.0), 4)))
         return SubtitleStyle(
             font_size=font_size,
             text_color=text_color,
             back_opacity=back_opacity,
             bottom_margin_pct=bottom_margin_pct,
             delay_sec=delay_sec,
+            speed=speed,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -98,6 +101,7 @@ class SubtitleStyle:
             back_opacity=int(data.get("back_opacity", 55)),
             bottom_margin_pct=int(data.get("bottom_margin_pct", 10)),
             delay_sec=float(data.get("delay_sec", 0.0)),
+            speed=float(data.get("speed", 1.0)),
         ).clamped()
 
 

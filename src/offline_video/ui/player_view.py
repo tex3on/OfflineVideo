@@ -33,7 +33,7 @@ from offline_video.core.models import (
 from offline_video.media.player_engine import PlayerEngine
 from offline_video.subtitles import languages as lang_mod
 from offline_video.ui import i18n, theme
-from offline_video.ui.animations import MotionController
+from offline_video.ui.animations import MotionController, stop_overlay_animation
 from offline_video.ui.info_view import VideoInfoPanel
 from offline_video.ui.widgets import (
     ElidedLabel,
@@ -727,23 +727,62 @@ class SubtitleStylePopover(FloatingPopover):
         lay.addWidget(self._margin_slider)
 
         delay_row = QHBoxLayout()
+        delay_row.setSpacing(4)
         self._delay_caption = QLabel("", self)
         self._delay_caption.setSizePolicy(QSizePolicy.Policy.MinimumExpanding, QSizePolicy.Policy.Preferred)
         delay_row.addWidget(self._delay_caption, 1)
+        m5_btn = QPushButton("-5", self)
+        m5_btn.setAutoRepeat(True)
+        m5_btn.setStyleSheet("padding: 3px 6px; font-size: 12px;")
+        m5_btn.clicked.connect(lambda: self._adjust_delay(-5.0))
         minus_btn = QPushButton("-0.5", self)
-        minus_btn.setStyleSheet("padding: 3px 8px; font-size: 12px;")
+        minus_btn.setAutoRepeat(True)
+        minus_btn.setStyleSheet("padding: 3px 7px; font-size: 12px;")
         minus_btn.clicked.connect(lambda: self._adjust_delay(-0.5))
         self._delay_val = QLabel("0.0", self)
         self._delay_val.setProperty("role", "mono")
-        self._delay_val.setMinimumWidth(56)
+        self._delay_val.setMinimumWidth(62)
         self._delay_val.setAlignment(Qt.AlignmentFlag.AlignCenter)
         plus_btn = QPushButton("+0.5", self)
-        plus_btn.setStyleSheet("padding: 3px 8px; font-size: 12px;")
+        plus_btn.setAutoRepeat(True)
+        plus_btn.setStyleSheet("padding: 3px 7px; font-size: 12px;")
         plus_btn.clicked.connect(lambda: self._adjust_delay(0.5))
+        p5_btn = QPushButton("+5", self)
+        p5_btn.setAutoRepeat(True)
+        p5_btn.setStyleSheet("padding: 3px 6px; font-size: 12px;")
+        p5_btn.clicked.connect(lambda: self._adjust_delay(5.0))
+        delay_row.addWidget(m5_btn)
         delay_row.addWidget(minus_btn)
         delay_row.addWidget(self._delay_val)
         delay_row.addWidget(plus_btn)
+        delay_row.addWidget(p5_btn)
         lay.addLayout(delay_row)
+
+        speed_row = QHBoxLayout()
+        speed_row.setSpacing(4)
+        self._sub_speed_caption = QLabel("", self)
+        self._sub_speed_caption.setSizePolicy(QSizePolicy.Policy.MinimumExpanding, QSizePolicy.Policy.Preferred)
+        speed_row.addWidget(self._sub_speed_caption, 1)
+        sp_minus = QPushButton("-0.01", self)
+        sp_minus.setAutoRepeat(True)
+        sp_minus.setStyleSheet("padding: 3px 7px; font-size: 12px;")
+        sp_minus.clicked.connect(lambda: self._adjust_sub_speed(-0.01))
+        self._sub_speed_val = QLabel("1.000x", self)
+        self._sub_speed_val.setProperty("role", "mono")
+        self._sub_speed_val.setMinimumWidth(62)
+        self._sub_speed_val.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sp_plus = QPushButton("+0.01", self)
+        sp_plus.setAutoRepeat(True)
+        sp_plus.setStyleSheet("padding: 3px 7px; font-size: 12px;")
+        sp_plus.clicked.connect(lambda: self._adjust_sub_speed(0.01))
+        self._sync_reset_btn = QPushButton("1.0x", self)
+        self._sync_reset_btn.setStyleSheet("padding: 3px 7px; font-size: 12px;")
+        self._sync_reset_btn.clicked.connect(self._reset_sync)
+        speed_row.addWidget(sp_minus)
+        speed_row.addWidget(self._sub_speed_val)
+        speed_row.addWidget(sp_plus)
+        speed_row.addWidget(self._sync_reset_btn)
+        lay.addLayout(speed_row)
         self.retranslate_ui()
 
     def retranslate_ui(self) -> None:
@@ -758,8 +797,14 @@ class SubtitleStylePopover(FloatingPopover):
         cap = i18n.tr("pop.sync_offset")
         self._delay_caption.setText(cap)
         self._delay_caption.setMinimumWidth(
-            max(140, self._delay_caption.fontMetrics().horizontalAdvance(cap) + 28)
+            max(130, self._delay_caption.fontMetrics().horizontalAdvance(cap) + 12)
         )
+        sp_cap = i18n.tr("pop.sub_speed")
+        self._sub_speed_caption.setText(sp_cap)
+        self._sub_speed_caption.setMinimumWidth(
+            max(130, self._sub_speed_caption.fontMetrics().horizontalAdvance(sp_cap) + 12)
+        )
+        self._sync_reset_btn.setText(i18n.escape_mnemonic(i18n.tr("pop.reset_short")))
         self._refresh_labels()
 
     def load_style(self, style: SubtitleStyle) -> None:
@@ -768,7 +813,7 @@ class SubtitleStylePopover(FloatingPopover):
             cap = self._delay_caption.text()
             if cap:
                 self._delay_caption.setMinimumWidth(
-                    max(140, self._delay_caption.fontMetrics().horizontalAdvance(cap) + 12)
+                    max(130, self._delay_caption.fontMetrics().horizontalAdvance(cap) + 12)
                 )
             self._style = style.clamped() if hasattr(style, "clamped") else style
             self._size_slider.setValue(self._style.font_size)
@@ -783,7 +828,17 @@ class SubtitleStylePopover(FloatingPopover):
         self._emit_style()
 
     def _adjust_delay(self, delta: float) -> None:
-        self._style.delay_sec = max(-10.0, min(10.0, round(self._style.delay_sec + delta, 1)))
+        self._style.delay_sec = max(-300.0, min(300.0, round(self._style.delay_sec + delta, 1)))
+        self._emit_style()
+
+    def _adjust_sub_speed(self, delta: float) -> None:
+        cur = float(getattr(self._style, "speed", 1.0) or 1.0)
+        self._style.speed = max(0.80, min(1.25, round(cur + delta, 3)))
+        self._emit_style()
+
+    def _reset_sync(self) -> None:
+        self._style.delay_sec = 0.0
+        self._style.speed = 1.0
         self._emit_style()
 
     def _refresh_labels(self) -> None:
@@ -800,6 +855,9 @@ class SubtitleStylePopover(FloatingPopover):
         delay_txt = f"{self._style.delay_sec:+.1f} {unit}"
         if self._delay_val.text() != delay_txt:
             self._delay_val.setText(delay_txt)
+        spd_txt = f"{float(getattr(self._style, 'speed', 1.0) or 1.0):.3f}x"
+        if self._sub_speed_val.text() != spd_txt:
+            self._sub_speed_val.setText(spd_txt)
         for code, btn in self._color_btns.items():
             active = code.upper() == self._style.text_color.upper()
             desired = "primary" if active else ""
@@ -817,6 +875,7 @@ class SubtitleStylePopover(FloatingPopover):
             back_opacity=self._op_slider.value(),
             bottom_margin_pct=self._margin_slider.value(),
             delay_sec=self._style.delay_sec,
+            speed=float(getattr(self._style, "speed", 1.0) or 1.0),
         ).clamped()
         self._refresh_labels()
         self.style_changed.emit(self._style)
@@ -1048,6 +1107,7 @@ class PlayerView(QWidget):
 
     def hide_all_overlays(self) -> None:
         self._hud_visible = False
+        self._idle_timer.stop()
         self.unsetCursor()
         self.bottom_hud.seek_slider.hide_preview()
         for w in (
@@ -1061,8 +1121,8 @@ class PlayerView(QWidget):
             self.subs_popover,
             self.style_popover,
         ):
-            if w.isVisible():
-                w.hide()
+            stop_overlay_animation(w)
+            w.hide()
         self._drawer_open = False
 
     def _any_popover_open(self) -> bool:
@@ -1085,7 +1145,7 @@ class PlayerView(QWidget):
             self.bookmark_popover.hide()
 
     def wake_hud(self) -> None:
-        if not self.isVisible() or not self._owner_window.isVisible():
+        if not self.isVisible() or not self._owner_window.isVisible() or self._owner_window.isMinimized():
             return
         self.unsetCursor()
         self._last_cursor_pos = QCursor.pos()

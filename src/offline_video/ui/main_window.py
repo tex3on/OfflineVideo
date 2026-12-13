@@ -631,15 +631,30 @@ class MainWindow(QMainWindow):
 
     def changeEvent(self, event) -> None:  # noqa: N802
         super().changeEvent(event)
-        if event.type() == QEvent.Type.WindowStateChange:
-            pv = getattr(self, "player_view", None)
-            toast = getattr(self, "toast", None)
+        ev_type = event.type()
+        pv = getattr(self, "player_view", None)
+        toast = getattr(self, "toast", None)
+        if ev_type == QEvent.Type.WindowStateChange:
             if self.isMinimized():
                 if pv is not None:
+                    pv._cursor_timer.stop()
                     pv.hide_all_overlays()
                 if toast is not None:
                     toast.hide_immediately()
             elif pv is not None and self.outer_stack.currentWidget() is pv:
+                pv._cursor_timer.start()
+                QTimer.singleShot(10, pv.sync_overlays)
+        elif ev_type == QEvent.Type.ActivationChange:
+            if not self.isActiveWindow():
+                active = QApplication.activeWindow()
+                if active is None or (active is not self and active.parent() is not self):
+                    if pv is not None:
+                        pv._cursor_timer.stop()
+                        pv.hide_all_overlays()
+                    if toast is not None:
+                        toast.hide_immediately()
+            elif pv is not None and self.outer_stack.currentWidget() is pv and not self.isMinimized():
+                pv._cursor_timer.start()
                 QTimer.singleShot(10, pv.sync_overlays)
 
     def showEvent(self, event) -> None:  # noqa: N802
