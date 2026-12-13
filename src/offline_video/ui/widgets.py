@@ -1,0 +1,1053 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Iterable
+
+from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QColor,
+    QCursor,
+    QFont,
+    QFontMetrics,
+    QGuiApplication,
+    QMouseEvent,
+    QPainter,
+    QPaintEvent,
+    QPen,
+)
+from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from offline_video.ui import i18n, theme
+from offline_video.ui.animations import (
+    MotionController,
+    animate_overlay_hide,
+    animate_overlay_show,
+    stop_overlay_animation,
+)
+
+
+class SvgIconButton(QPushButton):
+    """Accessible button (>=36x36) with crisp monochrome SVG icon."""
+
+    def __init__(
+        self,
+        icon_name: str,
+        text: str = "",
+        *,
+        icon_size: int = 18,
+        min_size: tuple[int, int] = (36, 36),
+        icon_color: str = theme.TEXT_PRIMARY,
+        variant: str = "ghost",
+        tooltip: str = "",
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(i18n.escape_mnemonic(text), parent)
+        self._icon_name = icon_name
+        self._icon_size = icon_size
+        self._icon_color = icon_color
+        self._has_tooltip = bool(tooltip)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMinimumSize(min_size[0], min_size[1])
+        if variant:
+            self.setProperty("variant", variant)
+        if tooltip:
+            self.setToolTip(tooltip)
+            self.setAccessibleName(tooltip)
+        elif text:
+            self.setAccessibleName(text)
+        self._refresh_icon()
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        super().setText(i18n.escape_mnemonic(text))
+        if not self._has_tooltip and text:
+            self.setAccessibleName(text)
+
+    def set_icon_name(self, icon_name: str, color: str | None = None) -> None:
+        self._icon_name = icon_name
+        if color is not None:
+            self._icon_color = color
+        self._refresh_icon()
+
+    def set_icon_color(self, color: str) -> None:
+        self._icon_color = color
+        self._refresh_icon()
+
+    def _refresh_icon(self) -> None:
+        self.setIcon(theme.render_svg_icon(self._icon_name, size=self._icon_size, color=self._icon_color))
+        self.setIconSize(QSize(self._icon_size, self._icon_size))
+
+
+class StatusBadge(QFrame):
+    """Status badge pairing a crisp SVG icon with direct text (never blinking dots)."""
+
+    _STYLES = {
+        "success": (theme.STATUS_SUCCESS, "rgba(78, 168, 116, 0.14)", "rgba(78, 168, 116, 0.40)", "check"),
+        "warning": (theme.STATUS_WARNING, "rgba(217, 155, 56, 0.14)", "rgba(217, 155, 56, 0.40)", "warning"),
+        "error": (theme.STATUS_ERROR, "rgba(223, 95, 90, 0.14)", "rgba(223, 95, 90, 0.40)", "error"),
+        "neutral": (theme.TEXT_SECONDARY, theme.BG_ELEVATED, theme.BORDER_HAIRLINE, "info"),
+    }
+
+    def __init__(
+        self,
+        text: str,
+        *,
+        kind: str = "neutral",
+        icon_name: str | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        fg, bg, border, default_icon = self._STYLES.get(kind, self._STYLES["neutral"])
+        icon_key = icon_name or default_icon
+        self.setStyleSheet(
+            f"StatusBadge {{ background-color: {bg}; border: 1px solid {border}; border-radius: 6px; }}"
+        )
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 3, 9, 3)
+        layout.setSpacing(5)
+
+        self._icon_label = QLabel(self)
+        self._icon_label.setPixmap(theme.render_svg_pixmap(theme.ICONS[icon_key], size=13, color=fg))
+        self._icon_label.setFixedSize(14, 14)
+
+        self._text_label = QLabel(text, self)
+        self._text_label.setStyleSheet(f"color: {fg}; font-size: 12px; font-weight: 500;")
+
+        layout.addWidget(self._icon_label)
+        layout.addWidget(self._text_label)
+
+    def set_status(self, text: str, kind: str = "neutral", icon_name: str | None = None) -> None:
+        fg, bg, border, default_icon = self._STYLES.get(kind, self._STYLES["neutral"])
+        icon_key = icon_name or default_icon
+        self.setStyleSheet(
+            f"StatusBadge {{ background-color: {bg}; border: 1px solid {border}; border-radius: 6px; }}"
+        )
+        self._icon_label.setPixmap(theme.render_svg_pixmap(theme.ICONS[icon_key], size=13, color=fg))
+        self._text_label.setText(text)
+        self._text_label.setStyleSheet(f"color: {fg}; font-size: 12px; font-weight: 500;")
+
+
+class ElidedLabel(QLabel):
+    """Single-line label that elides gracefully on resize to prevent clipping/overlap."""
+
+    def __init__(
+        self,
+        text: str = "",
+        mode: Qt.TextElideMode = Qt.TextElideMode.ElideRight,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(text, parent)
+        self._full_text = text
+        self._elide_mode = mode
+        self.setMinimumWidth(0)
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        self._full_text = text
+        self._update_elided()
+
+    def fullText(self) -> str:
+        return self._full_text
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._update_elided()
+
+    def _update_elided(self) -> None:
+        width = max(10, self.width() - 2)
+        metrics = QFontMetrics(self.font())
+        elided = metrics.elidedText(self._full_text, self._elide_mode, width)
+        super().setText(elided)
+
+
+class FloatingOverlayWindow(QWidget):
+    """
+    MainWindow-owned Win32-safe overlay (Qt.Tool | Qt.FramelessWindowHint).
+    Renders cleanly above WA_NativeWindow surfaces without resizing video_surface.
+    """
+
+    def __init__(
+        self,
+        owner: QWidget,
+        *,
+        motion: MotionController | None = None,
+        non_activating: bool = False,
+        transparent_for_input: bool = False,
+    ) -> None:
+        flags = Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+        super().__init__(owner, flags)
+        self._owner = owner
+        self._motion = motion or MotionController()
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        if non_activating:
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        if transparent_for_input:
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def set_motion_controller(self, motion: MotionController) -> None:
+        self._motion = motion
+
+    @staticmethod
+    def clamp_to_screen(anchor_global: QPoint, desired_pos: QPoint, size: QSize) -> QPoint:
+        screen = QGuiApplication.screenAt(anchor_global) or QGuiApplication.primaryScreen()
+        if screen is None:
+            return desired_pos
+        avail = screen.availableGeometry()
+        max_x = max(avail.left(), avail.right() - size.width() + 1)
+        max_y = max(avail.top(), avail.bottom() - size.height() + 1)
+        x = max(avail.left() + 8, min(desired_pos.x(), max_x - 8))
+        y = max(avail.top() + 8, min(desired_pos.y(), max_y - 8))
+        return QPoint(x, y)
+
+    def show_animated(
+        self,
+        *,
+        duration_ms: int = 160,
+        start_pos: QPoint | None = None,
+        end_pos: QPoint | None = None,
+        target_opacity: float = 1.0,
+    ) -> None:
+        animate_overlay_show(
+            self,
+            motion=self._motion,
+            duration_ms=duration_ms,
+            start_pos=start_pos,
+            end_pos=end_pos,
+            target_opacity=target_opacity,
+        )
+
+    def hide_animated(
+        self,
+        *,
+        duration_ms: int = 200,
+        end_pos: QPoint | None = None,
+        hide_on_done: bool = True,
+    ) -> None:
+        animate_overlay_hide(
+            self,
+            motion=self._motion,
+            duration_ms=duration_ms,
+            end_pos=end_pos,
+            hide_on_done=hide_on_done,
+        )
+
+
+class FloatingPopover(FloatingOverlayWindow):
+    """Interactive floating popover anchored 12px above control bar buttons."""
+
+    closed = Signal()
+
+    def __init__(
+        self,
+        owner: QWidget,
+        *,
+        motion: MotionController | None = None,
+        width_px: int = 280,
+    ) -> None:
+        super().__init__(owner, motion=motion, non_activating=False)
+        self.setFixedWidth(width_px)
+        self.setObjectName("FloatingPopover")
+        self.setStyleSheet(
+            f"""
+            QWidget#FloatingPopover {{
+                background-color: {theme.BG_ELEVATED};
+                border: 1px solid {theme.BORDER_HAIRLINE};
+                border-radius: 10px;
+            }}
+            """
+        )
+        self._installed_filter = False
+
+    def open_above(self, anchor_widget: QWidget) -> None:
+        self.adjustSize()
+        anchor_top_left = anchor_widget.mapToGlobal(QPoint(0, 0))
+        anchor_center_x = anchor_top_left.x() + (anchor_widget.width() // 2)
+        desired_x = anchor_center_x - (self.width() // 2)
+        desired_y = anchor_top_left.y() - self.height() - 12
+
+        # Clamp horizontally inside owner window when owner fits horizontally
+        if self._owner is not None and self._owner.isVisible():
+            owner_tl = self._owner.mapToGlobal(QPoint(0, 0))
+            owner_w = self._owner.width()
+            if owner_w >= self.width() + 16:
+                min_ox = owner_tl.x() + 8
+                max_ox = owner_tl.x() + owner_w - self.width() - 8
+                desired_x = max(min_ox, min(desired_x, max_ox))
+
+        end_pos = self.clamp_to_screen(anchor_top_left, QPoint(desired_x, desired_y), self.size())
+        start_pos = QPoint(end_pos.x(), end_pos.y() + 4)
+
+        app = QApplication.instance()
+        if app is not None and not self._installed_filter:
+            app.installEventFilter(self)
+            self._installed_filter = True
+
+        self.show_animated(duration_ms=150, start_pos=start_pos, end_pos=end_pos)
+        self.raise_()
+        self.setFocus(Qt.FocusReason.PopupFocusReason)
+
+    def close_popover(self) -> None:
+        self._remove_filter()
+        if self.isVisible():
+            self.hide_animated(duration_ms=130)
+        self.closed.emit()
+
+    def _remove_filter(self) -> None:
+        if self._installed_filter:
+            app = QApplication.instance()
+            if app is not None:
+                app.removeEventFilter(self)
+            self._installed_filter = False
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._remove_filter()
+        super().hideEvent(event)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key.Key_Escape:
+            self.close_popover()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if self.isVisible() and event.type() == QEvent.Type.MouseButtonPress:
+            global_pos = QCursor.pos()
+            if not self.geometry().contains(global_pos):
+                self.close_popover()
+        return False
+
+
+class ToastOverlay(FloatingOverlayWindow):
+    """Non-activating bottom-left feedback toast (180ms fade, auto-dismiss 2.2s)."""
+
+    def __init__(self, owner: QWidget, *, motion: MotionController | None = None) -> None:
+        super().__init__(owner, motion=motion, non_activating=True, transparent_for_input=True)
+        self.setObjectName("ToastOverlay")
+        self.setStyleSheet(
+            f"""
+            QWidget#ToastOverlay {{
+                background-color: rgba(24, 26, 30, 0.94);
+                border: 1px solid {theme.BORDER_HAIRLINE};
+                border-radius: 8px;
+            }}
+            """
+        )
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(12, 8, 14, 8)
+        layout.setSpacing(8)
+
+        self._icon = QLabel(self)
+        self._icon.setFixedSize(16, 16)
+        self._label = QLabel("", self)
+        self._label.setStyleSheet(f"color: {theme.TEXT_PRIMARY}; font-size: 13px; font-weight: 500;")
+        layout.addWidget(self._icon)
+        layout.addWidget(self._label)
+
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._on_timeout)
+        self._bottom_offset = 24
+
+    def show_message(
+        self,
+        text: str,
+        *,
+        kind: str = "success",
+        bottom_offset: int = 24,
+        duration_ms: int = 2200,
+    ) -> None:
+        color = {
+            "success": theme.STATUS_SUCCESS,
+            "warning": theme.STATUS_WARNING,
+            "error": theme.STATUS_ERROR,
+            "info": theme.ACCENT_PRIMARY,
+        }.get(kind, theme.STATUS_SUCCESS)
+        icon_name = {
+            "success": "check",
+            "warning": "warning",
+            "error": "error",
+            "info": "info",
+        }.get(kind, "check")
+
+        self._bottom_offset = bottom_offset
+        self._icon.setPixmap(theme.render_svg_pixmap(theme.ICONS[icon_name], size=15, color=color))
+        self._label.setText(text)
+        self.adjustSize()
+        self.sync_position()
+        self.show_animated(duration_ms=180)
+        self.raise_()
+        self._timer.start(max(600, duration_ms))
+
+    def sync_position(self) -> None:
+        if self._owner is None or not self._owner.isVisible():
+            return
+        owner_top_left = self._owner.mapToGlobal(QPoint(0, 0))
+        desired_x = owner_top_left.x() + 20
+        desired_y = owner_top_left.y() + self._owner.height() - self.height() - self._bottom_offset
+        pos = self.clamp_to_screen(owner_top_left, QPoint(desired_x, desired_y), self.size())
+        self.move(pos)
+
+    def _on_timeout(self) -> None:
+        self.hide_animated(duration_ms=220)
+
+    def hide_immediately(self) -> None:
+        self._timer.stop()
+        stop_overlay_animation(self)
+        self.hide()
+
+
+class _SeekHoverPill(FloatingOverlayWindow):
+    def __init__(self, owner: QWidget) -> None:
+        super().__init__(owner, non_activating=True, transparent_for_input=True)
+        self.setObjectName("SeekHoverPill")
+        self.setStyleSheet(
+            f"""
+            QWidget#SeekHoverPill {{
+                background-color: {theme.BG_ELEVATED};
+                border: 1px solid {theme.BORDER_HAIRLINE};
+                border-radius: 5px;
+            }}
+            """
+        )
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(7, 3, 7, 3)
+        self._label = QLabel("00:00", self)
+        self._label.setStyleSheet(
+            f"font-family: {theme.FONT_MONO}; font-size: 12px; color: {theme.TEXT_PRIMARY};"
+        )
+        layout.addWidget(self._label)
+
+    def show_time(self, text: str, global_anchor: QPoint) -> None:
+        self._label.setText(text)
+        self.adjustSize()
+        desired = QPoint(global_anchor.x() - self.width() // 2, global_anchor.y() - self.height() - 10)
+        self.move(self.clamp_to_screen(global_anchor, desired, self.size()))
+        if not self.isVisible():
+            self.setWindowOpacity(1.0)
+            self.show()
+        self.raise_()
+
+
+class SeekSlider(QWidget):
+    """
+    Custom-painted cinema seekbar:
+    - 4px track thickening to 6px on hover
+    - Amber (#E2A84B) fill and thumb
+    - Optional bookmark tick markers along the timeline
+    - Hover timestamp preview pill
+    """
+
+    seek_requested = Signal(float)
+    scrub_started = Signal()
+    scrub_finished = Signal(float)
+
+    def __init__(self, owner_window: QWidget | None = None, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._duration: float = 0.0
+        self._position: float = 0.0
+        self._bookmarks: list[float] = []
+        self._ab_a: float | None = None
+        self._ab_b: float | None = None
+        self._hovered: bool = False
+        self._dragging: bool = False
+        self._drag_pos_sec: float = 0.0
+        self._hover_pill: _SeekHoverPill | None = (
+            _SeekHoverPill(owner_window) if owner_window is not None else None
+        )
+        self.setFixedHeight(22)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def set_duration(self, duration_sec: float) -> None:
+        self._duration = max(0.0, float(duration_sec))
+        self.update()
+
+    def set_position(self, pos_sec: float) -> None:
+        if not self._dragging:
+            self._position = max(0.0, float(pos_sec))
+            self.update()
+
+    def set_bookmarks(self, timestamps_sec: Iterable[float]) -> None:
+        self._bookmarks = sorted(max(0.0, float(t)) for t in timestamps_sec)
+        self.update()
+
+    def set_ab_loop(self, a_sec: float | None, b_sec: float | None) -> None:
+        self._ab_a = float(a_sec) if a_sec is not None else None
+        self._ab_b = float(b_sec) if b_sec is not None else None
+        self.update()
+
+    def hide_preview(self) -> None:
+        if self._hover_pill is not None and self._hover_pill.isVisible():
+            self._hover_pill.hide()
+
+    def _x_to_seconds(self, x: float) -> float:
+        pad = 7.0
+        usable = max(1.0, self.width() - pad * 2.0)
+        ratio = max(0.0, min(1.0, (x - pad) / usable))
+        return ratio * self._duration
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hovered = False
+        self.hide_preview()
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self._duration > 0.0:
+            self._dragging = True
+            self._drag_pos_sec = self._x_to_seconds(event.position().x())
+            self.scrub_started.emit()
+            self._update_hover_pill(event.position().x())
+            self.update()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self._duration > 0.0:
+            self._update_hover_pill(event.position().x())
+        if self._dragging and self._duration > 0.0:
+            self._drag_pos_sec = self._x_to_seconds(event.position().x())
+            self.seek_requested.emit(self._drag_pos_sec)
+            self.update()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self._dragging:
+            self._dragging = False
+            target = self._x_to_seconds(event.position().x())
+            self._position = target
+            self.seek_requested.emit(target)
+            self.scrub_finished.emit(target)
+            self.update()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def _update_hover_pill(self, local_x: float) -> None:
+        if self._hover_pill is None or self._duration <= 0.0:
+            return
+        pad = 7.0
+        clamped_x = max(pad, min(self.width() - pad, local_x))
+        sec = self._x_to_seconds(clamped_x)
+        global_pt = self.mapToGlobal(QPoint(int(round(clamped_x)), 0))
+        self._hover_pill.show_time(theme.format_duration(sec), global_pt)
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        pad = 7.0
+        track_w = max(1.0, self.width() - pad * 2.0)
+        track_h = 6.0 if (self._hovered or self._dragging) else 4.0
+        track_y = (self.height() - track_h) / 2.0
+
+        # Background track
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(theme.BORDER_HAIRLINE))
+        painter.drawRoundedRect(QRectF(pad, track_y, track_w, track_h), track_h / 2.0, track_h / 2.0)
+
+        active_pos = self._drag_pos_sec if self._dragging else self._position
+        ratio = max(0.0, min(1.0, active_pos / self._duration)) if self._duration > 0.0 else 0.0
+        fill_w = track_w * ratio
+
+        if fill_w > 0.0:
+            painter.setBrush(QColor(theme.ACCENT_PRIMARY))
+            painter.drawRoundedRect(QRectF(pad, track_y, fill_w, track_h), track_h / 2.0, track_h / 2.0)
+
+        # A-B loop range highlight
+        if self._duration > 0.0 and self._ab_a is not None:
+            a_ratio = max(0.0, min(1.0, self._ab_a / self._duration))
+            ax = pad + track_w * a_ratio
+            if self._ab_b is not None and self._ab_b > self._ab_a:
+                b_ratio = max(0.0, min(1.0, self._ab_b / self._duration))
+                bx = pad + track_w * b_ratio
+                painter.setBrush(QColor(236, 186, 104, 130))
+                painter.drawRect(QRectF(ax, track_y - 1.5, max(2.0, bx - ax), track_h + 3.0))
+                painter.setBrush(QColor(theme.ACCENT_HOVER))
+                painter.drawRect(QRectF(bx - 1.5, track_y - 3.0, 3.0, track_h + 6.0))
+            painter.setBrush(QColor(theme.ACCENT_HOVER))
+            painter.drawRect(QRectF(ax - 1.5, track_y - 3.0, 3.0, track_h + 6.0))
+
+        # Bookmark ticks on timeline
+        if self._duration > 0.0 and self._bookmarks:
+            painter.setBrush(QColor(theme.TEXT_PRIMARY))
+            for ts in self._bookmarks:
+                bm_ratio = max(0.0, min(1.0, ts / self._duration))
+                bx = pad + track_w * bm_ratio - 1.0
+                painter.drawRect(QRectF(bx, track_y - 2.0, 2.0, track_h + 4.0))
+
+        # Thumb
+        if self._hovered or self._dragging or ratio > 0.0:
+            cx = pad + fill_w
+            cy = self.height() / 2.0
+            radius = 6.5 if (self._hovered or self._dragging) else 4.5
+            painter.setBrush(QColor(theme.TEXT_PRIMARY))
+            painter.setPen(QPen(QColor(theme.ACCENT_PRIMARY), 2.0))
+            painter.drawEllipse(QPoint(int(round(cx)), int(round(cy))), int(radius), int(radius))
+
+        painter.end()
+
+
+class EmptyStateWidget(QWidget):
+    """Calm, direct empty state with monochrome Suspended Frame logo and clear CTA."""
+
+    action_triggered = Signal()
+
+    def __init__(
+        self,
+        *,
+        logo_dir: Path | None,
+        title: str,
+        subtitle: str = "",
+        action_text: str = "",
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.setSpacing(12)
+        layout.setContentsMargins(32, 48, 32, 48)
+
+        logo_label = QLabel(self)
+        logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logo_label.setPixmap(
+            theme.load_logo_pixmap(
+                logo_dir,
+                filename="logo-mono.svg",
+                size=48,
+                color=theme.TEXT_MUTED,
+            )
+        )
+        layout.addWidget(logo_label)
+
+        self._title = QLabel(title, self)
+        self._title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._title.setStyleSheet(
+            f"font-family: {theme.FONT_DISPLAY}; font-size: 18px; font-weight: 600; color: {theme.TEXT_PRIMARY};"
+        )
+        layout.addWidget(self._title)
+
+        self._subtitle = QLabel(subtitle, self)
+        self._subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._subtitle.setWordWrap(True)
+        self._subtitle.setMaximumWidth(420)
+        self._subtitle.setStyleSheet(f"font-size: 13px; color: {theme.TEXT_SECONDARY};")
+        self._subtitle.setVisible(bool(subtitle))
+        layout.addWidget(self._subtitle)
+
+        self._cta: QPushButton | None = None
+        if action_text:
+            self._cta = QPushButton(i18n.escape_mnemonic(action_text), self)
+            self._cta.setProperty("variant", "primary")
+            self._cta.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._cta.setIcon(theme.render_svg_icon("plus", size=16, color=theme.ON_ACCENT))
+            self._cta.clicked.connect(self.action_triggered.emit)
+            layout.addWidget(self._cta, alignment=Qt.AlignmentFlag.AlignCenter)
+
+    def set_text(self, title: str, subtitle: str = "") -> None:
+        self._title.setText(title)
+        self._subtitle.setText(subtitle)
+        self._subtitle.setVisible(bool(subtitle))
+
+
+class HairlineDivider(QFrame):
+    """Crisp 1px #2A2E35 structural hairline divider."""
+
+    def __init__(self, vertical: bool = False, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        if vertical:
+            self.setFrameShape(QFrame.Shape.VLine)
+            self.setFixedWidth(1)
+            self.setStyleSheet(f"background-color: {theme.BORDER_HAIRLINE}; border: none;")
+        else:
+            self.setFrameShape(QFrame.Shape.HLine)
+            self.setFixedHeight(1)
+            self.setStyleSheet(f"background-color: {theme.BORDER_HAIRLINE}; border: none;")
+
+
+class StarRatingWidget(QWidget):
+    """Personal 1-5 star hairline rating control (click active star again to clear)."""
+
+    rating_changed = Signal(object)  # int | None
+
+    def __init__(self, initial_rating: int | None = None, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._rating: int | None = initial_rating
+        self._hover_idx: int = 0
+        self._buttons: list[QPushButton] = []
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+
+        for idx in range(1, 6):
+            btn = QPushButton(self)
+            btn.setFlat(True)
+            btn.setFixedSize(26, 26)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(f"Оценка {idx} из 5")
+            btn.setAccessibleName(f"Оценка {idx} из 5")
+            btn.setStyleSheet(
+                "QPushButton { background: transparent; border: none; padding: 2px; border-radius: 5px; }"
+                f"QPushButton:hover {{ background: {theme.BG_ELEVATED}; }}"
+            )
+            btn.clicked.connect(lambda _=False, val=idx: self._on_clicked(val))
+            btn.installEventFilter(self)
+            self._buttons.append(btn)
+            layout.addWidget(btn)
+
+        self._value_label = QLabel("", self)
+        self._value_label.setStyleSheet(
+            f"font-family: {theme.FONT_MONO}; font-size: 12px; color: {theme.TEXT_SECONDARY}; margin-left: 4px;"
+        )
+        layout.addWidget(self._value_label)
+        layout.addStretch(1)
+        self._refresh()
+
+    def set_rating(self, rating: int | None) -> None:
+        self._rating = rating if rating in (1, 2, 3, 4, 5) else None
+        self._refresh()
+
+    def rating(self) -> int | None:
+        return self._rating
+
+    def _on_clicked(self, val: int) -> None:
+        new_val = None if self._rating == val else val
+        self._rating = new_val
+        self._refresh()
+        self.rating_changed.emit(new_val)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if watched in self._buttons:
+            idx = self._buttons.index(watched) + 1
+            if event.type() == QEvent.Type.Enter:
+                self._hover_idx = idx
+                self._refresh()
+            elif event.type() == QEvent.Type.Leave:
+                self._hover_idx = 0
+                self._refresh()
+        return super().eventFilter(watched, event)
+
+    def _refresh(self) -> None:
+        effective = self._hover_idx if self._hover_idx > 0 else (self._rating or 0)
+        for idx, btn in enumerate(self._buttons, start=1):
+            filled = idx <= effective
+            icon_name = "star_filled" if filled else "star"
+            color = theme.ACCENT_PRIMARY if filled else theme.TEXT_MUTED
+            btn.setIcon(theme.render_svg_icon(icon_name, size=16, color=color))
+            btn.setIconSize(QSize(16, 16))
+            tip = i18n.tr("info.star_tip", idx=idx)
+            btn.setToolTip(tip)
+            btn.setAccessibleName(tip)
+        self._value_label.setText(f"{self._rating}/5" if self._rating else i18n.tr("info.no_rating"))
+
+
+class NavRailButton(QPushButton):
+    """Left navigation rail item with 3px rounded amber active bar and crisp monochrome SVG."""
+
+    def __init__(self, icon_name: str, label: str, parent: QWidget | None = None) -> None:
+        super().__init__(i18n.escape_mnemonic(label), parent)
+        self._icon_name = icon_name
+        self._active = False
+        self.setAccessibleName(label)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setCheckable(True)
+        self.setMinimumHeight(36)
+        self.setIconSize(QSize(17, 17))
+        self._apply_style()
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        super().setText(i18n.escape_mnemonic(text))
+        self.setAccessibleName(text)
+
+    def set_active(self, active: bool) -> None:
+        self._active = bool(active)
+        self.setChecked(self._active)
+        self._apply_style()
+        self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        super().paintEvent(event)
+        if self._active:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(theme.ACCENT_PRIMARY))
+            pill_h = 16.0
+            pill_y = (self.height() - pill_h) / 2.0
+            painter.drawRoundedRect(QRectF(3.0, pill_y, 3.0, pill_h), 1.5, 1.5)
+            painter.end()
+
+    def _apply_style(self) -> None:
+        color = theme.ACCENT_PRIMARY if self._active else theme.TEXT_SECONDARY
+        self.setIcon(theme.render_svg_icon(self._icon_name, size=17, color=color))
+        if self._active:
+            self.setStyleSheet(
+                f"""
+                NavRailButton {{
+                    background-color: {theme.BG_ELEVATED};
+                    color: {theme.TEXT_PRIMARY};
+                    border: 1px solid {theme.BORDER_HAIRLINE};
+                    border-radius: 6px;
+                    text-align: left;
+                    padding: 7px 12px 7px 12px;
+                    font-size: 13px;
+                    font-weight: 600;
+                }}
+                """
+            )
+        else:
+            self.setStyleSheet(
+                f"""
+                NavRailButton {{
+                    background-color: transparent;
+                    color: {theme.TEXT_SECONDARY};
+                    border: 1px solid transparent;
+                    border-radius: 6px;
+                    text-align: left;
+                    padding: 7px 12px 7px 12px;
+                    font-size: 13px;
+                    font-weight: 500;
+                }}
+                NavRailButton:hover {{
+                    background-color: {theme.BG_ELEVATED};
+                    color: {theme.TEXT_PRIMARY};
+                }}
+                """
+            )
+
+
+class CompactStepper(QFrame):
+    """Sleek recessed capsule stepper (- | value | +) replacing native QSpinBox double-rectangles."""
+
+    valueChanged = Signal(int)
+
+    def __init__(
+        self,
+        *,
+        min_val: int = 0,
+        max_val: int = 999,
+        prefix: str = "",
+        fixed_width: int = 96,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("CompactStepper")
+        self.setFixedSize(fixed_width, 32)
+        self._focused = False
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(0)
+
+        self.minus_btn = QPushButton(self)
+        self.minus_btn.setFixedSize(22, 26)
+        self.minus_btn.setAutoRepeat(True)
+        self.minus_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.minus_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.minus_btn.setIconSize(QSize(11, 11))
+        self.minus_btn.setStyleSheet(
+            f"QPushButton {{ background: transparent; border: none; border-radius: 5px; padding: 0px; min-height: 0px; }}"
+            f"QPushButton:hover:enabled {{ background-color: {theme.BG_ELEVATED_HOVER}; }}"
+        )
+
+        self._spin = QSpinBox(self)
+        self._spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self._spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._spin.setRange(min_val, max_val)
+        if prefix:
+            self._spin.setPrefix(prefix)
+        self._spin.setMinimumWidth(0)
+        self._spin.setStyleSheet(
+            f"QSpinBox {{ background: transparent; border: none; padding: 0px 1px; min-height: 0px; "
+            f"font-size: 13px; font-weight: 600; color: {theme.TEXT_PRIMARY}; }}"
+        )
+        self._spin.installEventFilter(self)
+
+        self.plus_btn = QPushButton(self)
+        self.plus_btn.setFixedSize(22, 26)
+        self.plus_btn.setAutoRepeat(True)
+        self.plus_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.plus_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.plus_btn.setIconSize(QSize(11, 11))
+        self.plus_btn.setStyleSheet(
+            f"QPushButton {{ background: transparent; border: none; border-radius: 5px; padding: 0px; min-height: 0px; }}"
+            f"QPushButton:hover:enabled {{ background-color: {theme.BG_ELEVATED_HOVER}; }}"
+        )
+
+        self.minus_btn.clicked.connect(self._spin.stepDown)
+        self.plus_btn.clicked.connect(self._spin.stepUp)
+        self._spin.valueChanged.connect(self._on_val_changed)
+
+        lay.addWidget(self.minus_btn)
+        lay.addWidget(self._spin, 1)
+        lay.addWidget(self.plus_btn)
+
+        self._apply_frame_style()
+        self._refresh_buttons()
+
+    @property
+    def spinbox(self) -> QSpinBox:
+        return self._spin
+
+    def value(self) -> int:
+        return self._spin.value()
+
+    def setValue(self, val: int) -> None:  # noqa: N802
+        self._spin.setValue(int(val))
+
+    def setRange(self, lo: int, hi: int) -> None:  # noqa: N802
+        self._spin.setRange(int(lo), int(hi))
+        self._refresh_buttons()
+
+    def minimum(self) -> int:
+        return self._spin.minimum()
+
+    def maximum(self) -> int:
+        return self._spin.maximum()
+
+    def setPrefix(self, prefix: str) -> None:  # noqa: N802
+        self._spin.setPrefix(prefix)
+
+    def prefix(self) -> str:
+        return self._spin.prefix()
+
+    def setFocus(self, reason: Qt.FocusReason = Qt.FocusReason.OtherFocusReason) -> None:  # noqa: N802
+        self._spin.setFocus(reason)
+
+    def blockSignals(self, block: bool) -> bool:  # noqa: N802
+        prev = super().blockSignals(block)
+        self._spin.blockSignals(block)
+        return prev
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if watched is self._spin:
+            if event.type() == QEvent.Type.FocusIn:
+                self._focused = True
+                self._apply_frame_style()
+            elif event.type() == QEvent.Type.FocusOut:
+                self._focused = False
+                self._apply_frame_style()
+        return super().eventFilter(watched, event)
+
+    def _apply_frame_style(self) -> None:
+        if self._focused:
+            border = f"2px solid {theme.BORDER_FOCUS}"
+        else:
+            border = f"1px solid {theme.BORDER_HAIRLINE}"
+        self.setStyleSheet(
+            f"CompactStepper#CompactStepper {{ background-color: {theme.BG_ELEVATED}; border: {border}; border-radius: 7px; }}"
+        )
+
+    def _refresh_buttons(self) -> None:
+        val = self._spin.value()
+        can_down = val > self._spin.minimum()
+        can_up = val < self._spin.maximum()
+        self.minus_btn.setEnabled(can_down)
+        self.plus_btn.setEnabled(can_up)
+        self.minus_btn.setIcon(
+            theme.render_svg_icon("minus", size=11, color=theme.TEXT_SECONDARY if can_down else theme.TEXT_MUTED)
+        )
+        self.plus_btn.setIcon(
+            theme.render_svg_icon("plus", size=11, color=theme.TEXT_SECONDARY if can_up else theme.TEXT_MUTED)
+        )
+
+    def _on_val_changed(self, val: int) -> None:
+        self._refresh_buttons()
+        self.valueChanged.emit(val)
+
+
+class LanguageSegmentedControl(QFrame):
+    """Compact recessed RU | EN segmented pill switcher."""
+
+    language_selected = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("LanguageSegmentedControl")
+        self.setFixedSize(78, 28)
+        self.setStyleSheet(
+            f"""
+            QFrame#LanguageSegmentedControl {{
+                background-color: {theme.BG_CANVAS};
+                border: 1px solid {theme.BORDER_HAIRLINE};
+                border-radius: 7px;
+            }}
+            """
+        )
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(2)
+
+        self.ru_btn = QPushButton("RU", self)
+        self.ru_btn.setFixedSize(35, 22)
+        self.ru_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.ru_btn.clicked.connect(lambda: self.language_selected.emit("ru"))
+
+        self.en_btn = QPushButton("EN", self)
+        self.en_btn.setFixedSize(35, 22)
+        self.en_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.en_btn.clicked.connect(lambda: self.language_selected.emit("en"))
+
+        lay.addWidget(self.ru_btn)
+        lay.addWidget(self.en_btn)
+        self.set_active_language(i18n.get_lang())
+
+    def set_active_language(self, lang: str) -> None:
+        norm = "en" if (lang or "").strip().lower() == "en" else "ru"
+        for code, btn in (("ru", self.ru_btn), ("en", self.en_btn)):
+            active = code == norm
+            btn.setProperty("active", "true" if active else "false")
+            if active:
+                btn.setStyleSheet(
+                    f"""
+                    QPushButton {{
+                        background-color: {theme.BG_ELEVATED_HOVER};
+                        color: {theme.TEXT_PRIMARY};
+                        border: 1px solid {theme.BORDER_HOVER};
+                        border-radius: 5px;
+                        min-height: 0px;
+                        padding: 0px;
+                        font-size: 11px;
+                        font-weight: 600;
+                    }}
+                    """
+                )
+            else:
+                btn.setStyleSheet(
+                    f"""
+                    QPushButton {{
+                        background-color: transparent;
+                        color: {theme.TEXT_MUTED};
+                        border: 1px solid transparent;
+                        border-radius: 5px;
+                        min-height: 0px;
+                        padding: 0px;
+                        font-size: 11px;
+                        font-weight: 500;
+                    }}
+                    QPushButton:hover {{
+                        color: {theme.TEXT_PRIMARY};
+                        background-color: rgba(38, 42, 49, 0.45);
+                    }}
+                    """
+                )
+

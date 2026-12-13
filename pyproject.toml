@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "offline-video"
+version = "1.0.0"
+description = "Offline desktop movie and TV series player for Windows and macOS"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.12"
+dependencies = [
+    "PySide6-Essentials==6.12.1",
+    "python-mpv==1.0.8",
+    "imageio-ffmpeg==0.8.2",
+    "httpx==0.29.0",
+    "beautifulsoup4==4.15.0",
+    "lxml==6.2.1",
+    "pillow>=11.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+    "pyinstaller>=6.10.0",
+]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "live_network: tests requiring live internet access",
+]
