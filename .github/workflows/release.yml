@@ -69,7 +69,7 @@ jobs:
             | python -c "import sys, json; assets=json.load(sys.stdin)['assets']; print(next(a['browser_download_url'] for a in assets if '15-Sequoia.pkg' in a['name']))")
           curl -fsSL "$PKG_URL" -o /tmp/macports.pkg
           sudo installer -pkg /tmp/macports.pkg -target /
-          sudo /opt/local/bin/port -N selfupdate
+          sudo /opt/local/bin/port -N sync
           sudo /opt/local/bin/port -N install mpv
 
       - name: Install Python dependencies (macOS 12+ Ventura/Monterey compatible PySide6)

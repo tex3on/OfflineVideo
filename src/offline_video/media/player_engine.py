@@ -159,6 +159,8 @@ class PlayerEngine(QObject):
             }
             if sys.platform == "win32":
                 kwargs["ao"] = "wasapi"
+                kwargs["d3d11_flip"] = "no"
+                kwargs["d3d11_exclusive_fs"] = "no"
             elif sys.platform == "darwin":
                 kwargs["ao"] = "coreaudio"
             gpu_ctx = os.environ.get("OFFLINEVIDEO_MPV_GPU_CONTEXT", "").strip()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+import time
 
 from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QCursor, QMouseEvent
@@ -863,6 +864,7 @@ class PlayerView(QWidget):
         self._next_dismissed_for_vid: int | None = None
         self._drawer_open: bool = False
         self._hud_visible: bool = False
+        self._hud_hide_cooldown_until: float = 0.0
         self._last_cursor_pos: QPoint = QCursor.pos()
 
         self.setObjectName("PlayerCanvas")
@@ -1046,6 +1048,7 @@ class PlayerView(QWidget):
 
     def hide_all_overlays(self) -> None:
         self._hud_visible = False
+        self.unsetCursor()
         self.bottom_hud.seek_slider.hide_preview()
         for w in (
             self.top_hud,
@@ -1084,6 +1087,8 @@ class PlayerView(QWidget):
     def wake_hud(self) -> None:
         if not self.isVisible() or not self._owner_window.isVisible():
             return
+        self.unsetCursor()
+        self._last_cursor_pos = QCursor.pos()
         self.sync_overlays()
         if not self._hud_visible:
             self._hud_visible = True
@@ -1106,15 +1111,22 @@ class PlayerView(QWidget):
             self._idle_timer.start()
             return
         self._hud_visible = False
+        self._last_cursor_pos = cur
+        self._hud_hide_cooldown_until = time.monotonic() + 0.50
+        self.setCursor(Qt.CursorShape.BlankCursor)
         self.bottom_hud.seek_slider.hide_preview()
-        self.top_hud.hide_animated(duration_ms=320)
-        self.bottom_hud.hide_animated(duration_ms=320)
+        dur_ms = 0 if self._owner_window.isFullScreen() else 280
+        self.top_hud.hide_animated(duration_ms=dur_ms)
+        self.bottom_hud.hide_animated(duration_ms=dur_ms)
 
     def _poll_cursor_activity(self) -> None:
         if not self.isVisible() or not self._owner_window.isActiveWindow():
             return
         cur = QCursor.pos()
-        if cur != self._last_cursor_pos:
+        if time.monotonic() < self._hud_hide_cooldown_until:
+            self._last_cursor_pos = cur
+            return
+        if (cur - self._last_cursor_pos).manhattanLength() >= 5:
             self._last_cursor_pos = cur
             top_left = self.video_surface.mapToGlobal(QPoint(0, 0))
             surface_rect = QRect(top_left, self.video_surface.size())
