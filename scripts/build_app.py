@@ -35,6 +35,8 @@ def _ensure_icns() -> Path:
 def _find_macos_dylib() -> Path:
     candidates = [
         ROOT_DIR / "bin" / "libmpv.2.dylib",
+        Path("/opt/local/lib/libmpv.2.dylib"),
+        Path("/opt/local/lib/libmpv.dylib"),
         Path("/usr/local/lib/libmpv.2.dylib"),
         Path("/usr/local/lib/libmpv.dylib"),
         Path("/opt/homebrew/lib/libmpv.2.dylib"),

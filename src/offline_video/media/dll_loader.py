@@ -75,7 +75,7 @@ def _find_macos_libmpv() -> Path | None:
         exe_dir = Path(sys.executable).resolve().parent
         search_dirs.append(exe_dir)
         search_dirs.append(exe_dir.parent / "Frameworks")
-    search_dirs.extend([Path("/opt/homebrew/lib"), Path("/usr/local/lib")])
+    search_dirs.extend([Path("/opt/homebrew/lib"), Path("/opt/local/lib"), Path("/usr/local/lib")])
 
     names = ("libmpv.2.dylib", "libmpv.dylib", "libmpv.1.dylib")
     for directory in search_dirs:

@@ -61,8 +61,11 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Install libmpv via Homebrew (Intel x86_64)
-        run: brew install mpv
+      - name: Set up MacPorts
+        uses: macports/setup-macports@v1
+
+      - name: Install libmpv via MacPorts (Intel x86_64)
+        run: sudo port -N install mpv
 
       - name: Install Python dependencies (macOS 12+ Ventura/Monterey compatible PySide6)
         run: |
@@ -85,7 +88,7 @@ jobs:
           path: dist/OfflineVideo-macOS-Intel-x64.dmg
 
   build-macos-arm64:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
