@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import locale
 import math
 import os
 import re
@@ -166,6 +167,11 @@ class PlayerEngine(QObject):
             if self._wid is not None:
                 kwargs["wid"] = str(int(self._wid))
 
+        if sys.platform != "win32":
+            try:
+                locale.setlocale(locale.LC_NUMERIC, "C")
+            except locale.Error:
+                pass
         player = mpv_mod.MPV(**kwargs)
         self._mpv = player
         self._applied_mpv_style = None

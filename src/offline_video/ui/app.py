@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import locale
 import os
 from pathlib import Path
 import subprocess
@@ -89,6 +90,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         qt_args = sys.argv[:1] + [a for a in args if a not in smoke_flags]
         app = QApplication(qt_args)
+        if sys.platform != "win32":
+            try:
+                locale.setlocale(locale.LC_NUMERIC, "C")
+            except locale.Error:
+                pass
         app.setApplicationName("OfflineVideo")
         app.setApplicationDisplayName("OfflineVideo")
         app.setStyleSheet(theme.build_app_stylesheet())

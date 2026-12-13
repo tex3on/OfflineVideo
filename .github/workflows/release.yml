@@ -61,11 +61,16 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Set up MacPorts
-        uses: macports/setup-macports@v1
-
-      - name: Install libmpv via MacPorts (Intel x86_64)
-        run: sudo port -N install mpv
+      - name: Install MacPorts & libmpv (Intel x86_64)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PKG_URL=$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/repos/macports/macports-base/releases/latest \
+            | python -c "import sys, json; assets=json.load(sys.stdin)['assets']; print(next(a['browser_download_url'] for a in assets if '15-Sequoia.pkg' in a['name']))")
+          curl -fsSL "$PKG_URL" -o /tmp/macports.pkg
+          sudo installer -pkg /tmp/macports.pkg -target /
+          sudo /opt/local/bin/port -N selfupdate
+          sudo /opt/local/bin/port -N install mpv
 
       - name: Install Python dependencies (macOS 12+ Ventura/Monterey compatible PySide6)
         run: |

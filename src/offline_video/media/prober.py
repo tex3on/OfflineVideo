@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import locale
 import math
 import os
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -82,6 +84,11 @@ class MediaProber:
         state = {"loaded": False, "error": False}
 
         try:
+            if sys.platform != "win32":
+                try:
+                    locale.setlocale(locale.LC_NUMERIC, "C")
+                except locale.Error:
+                    pass
             player = mpv_mod.MPV(
                 vo="null",
                 ao="null",
