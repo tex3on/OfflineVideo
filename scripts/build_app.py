@@ -1,9 +1,11 @@
-"""Cross-platform PyInstaller bundler for OfflineVideo (Windows .zip & macOS .dmg)."""
+"""Cross-platform PyInstaller bundler for OfflineVideo (Windows .zip & macOS Intel/AppleSilicon .dmg)."""
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
+import platform
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -33,10 +35,10 @@ def _ensure_icns() -> Path:
 def _find_macos_dylib() -> Path:
     candidates = [
         ROOT_DIR / "bin" / "libmpv.2.dylib",
-        Path("/opt/homebrew/lib/libmpv.2.dylib"),
-        Path("/opt/homebrew/lib/libmpv.dylib"),
         Path("/usr/local/lib/libmpv.2.dylib"),
         Path("/usr/local/lib/libmpv.dylib"),
+        Path("/opt/homebrew/lib/libmpv.2.dylib"),
+        Path("/opt/homebrew/lib/libmpv.dylib"),
     ]
     try:
         prefix = subprocess.check_output(["brew", "--prefix", "mpv"], text=True).strip()
@@ -50,6 +52,22 @@ def _find_macos_dylib() -> Path:
         if path.exists():
             return path.resolve()
     raise FileNotFoundError("Could not locate libmpv.2.dylib. Run 'brew install mpv' first.")
+
+
+def _patch_macos_retina_plist(app_bundle: Path) -> None:
+    """Ensure Retina HiDPI rendering and clean bundle metadata on Intel & Apple Silicon Macs."""
+    plist_path = app_bundle / "Contents" / "Info.plist"
+    if not plist_path.is_file():
+        return
+    with plist_path.open("rb") as fp:
+        info = plistlib.load(fp)
+    info["NSHighResolutionCapable"] = True
+    info["NSPrincipalClass"] = "NSApplication"
+    info["CFBundleDisplayName"] = "OfflineVideo"
+    info["CFBundleShortVersionString"] = "1.0.0"
+    info["LSMinimumSystemVersion"] = "11.0"
+    with plist_path.open("wb") as fp:
+        plistlib.dump(info, fp)
 
 
 def _zip_directory(src_dir: Path, out_zip: Path) -> None:
@@ -132,6 +150,7 @@ def build() -> int:
         app_bundle = DIST_DIR / "OfflineVideo.app"
         if not app_bundle.is_dir():
             raise FileNotFoundError(f"Expected bundle {app_bundle} was not created.")
+        _patch_macos_retina_plist(app_bundle)
         subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app_bundle)], check=True)
 
         dmg_stage = BUILD_DIR / "dmg_stage"
@@ -141,7 +160,9 @@ def build() -> int:
         shutil.copytree(app_bundle, dmg_stage / "OfflineVideo.app", symlinks=True)
         os.symlink("/Applications", dmg_stage / "Applications")
 
-        out_dmg = DIST_DIR / "OfflineVideo-macOS-AppleSilicon.dmg"
+        arch = platform.machine().lower()
+        arch_tag = "Intel-x64" if arch in ("x86_64", "amd64", "i386") else "AppleSilicon"
+        out_dmg = DIST_DIR / f"OfflineVideo-macOS-{arch_tag}.dmg"
         if out_dmg.exists():
             out_dmg.unlink()
         subprocess.run(

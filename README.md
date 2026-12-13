@@ -60,13 +60,16 @@ Grab the latest packaged archive from the [**Releases**](../../releases/latest) 
 2. Extract the `OfflineVideo` folder to any permanent location.
 3. Launch **`OfflineVideo.exe`**. Desktop and Start Menu shortcuts are created automatically on first launch.
 
-### macOS (Apple Silicon M1 / M2 / M3 / M4)
-1. Download **`OfflineVideo-macOS-AppleSilicon.dmg`** from the latest Release.
+### macOS (Intel Core i5 / i7 / i9 & Apple Silicon M1–M4, Retina HiDPI)
+1. Download the `.dmg` matching your Mac from the latest Release:
+   - **Intel Mac (e.g. MacBook / MacBook Pro 2017 Retina i7)**: **`OfflineVideo-macOS-Intel-x64.dmg`**
+   - **Apple Silicon Mac (M1 / M2 / M3 / M4)**: **`OfflineVideo-macOS-AppleSilicon.dmg`**
 2. Open the `.dmg` and drag **`OfflineVideo.app`** to **`Applications`**.
 3. Because the open-source build is ad-hoc signed without a paid Apple Developer certificate, open it the first time via **Right-Click -> Open** (or run once in Terminal):
    ```bash
    xattr -dr com.apple.quarantine /Applications/OfflineVideo.app
    ```
+   *(Note: If your 2017 Intel Mac runs macOS 12 Monterey or macOS 13 Ventura and a cloud-built Homebrew dylib asks for a newer macOS SDK, run natively via `./install.sh` below — `requirements.txt` automatically selects a Monterey/Ventura-compatible `PySide6` universal wheel with full 2x Retina sharpness.)*
 
 ---
 
@@ -128,7 +131,9 @@ chmod +x install.sh OfflineVideo.command
 ### Установка готовой сборки
 Перейдите в раздел [**Releases**](../../releases/latest):
 - **Windows 10 / 11**: скачайте `OfflineVideo-Windows-x64.zip`, распакуйте папку и запустите `OfflineVideo.exe` (ярлыки на Рабочем столе и в меню «Пуск» появятся автоматически).
-- **macOS (Apple Silicon)**: скачайте `OfflineVideo-macOS-AppleSilicon.dmg`, перетащите `OfflineVideo.app` в `Applications`. При первом открытии нажмите **ПКМ -> Открыть** (или выполните `xattr -dr com.apple.quarantine /Applications/OfflineVideo.app` в Терминале).
+- **macOS Intel (Core i5 / i7 / i9, включая MacBook Retina 2017)**: скачайте `OfflineVideo-macOS-Intel-x64.dmg`, перетащите `OfflineVideo.app` в `Applications`.
+- **macOS Apple Silicon (M1–M4)**: скачайте `OfflineVideo-macOS-AppleSilicon.dmg`, перетащите `OfflineVideo.app` в `Applications`.
+  При первом открытии нажмите **ПКМ -> Открыть** (или выполните `xattr -dr com.apple.quarantine /Applications/OfflineVideo.app` в Терминале). На старых версиях macOS (Monterey 12 / Ventura 13) также работает нативный запуск через `./install.sh` и `./OfflineVideo.command`.
 
 ---
 
