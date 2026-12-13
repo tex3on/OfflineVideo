@@ -111,6 +111,8 @@ def build() -> int:
         "bs4",
         "--hidden-import",
         "lxml.etree",
+        "--exclude-module",
+        "PIL",
     ]
 
     if sys.platform == "win32":
@@ -154,12 +156,15 @@ def build() -> int:
             raise FileNotFoundError(f"Expected bundle {app_bundle} was not created.")
         _patch_macos_retina_plist(app_bundle)
         frameworks_dir = app_bundle / "Contents" / "Frameworks"
-        for dep_name in ("libssl.3.dylib", "libcrypto.3.dylib"):
-            src_dep = dylib_path.parent / dep_name
-            dst_dep = frameworks_dir / dep_name
-            if src_dep.is_file() and dst_dep.exists():
-                dst_dep.chmod(0o755)
-                shutil.copy2(src_dep, dst_dep)
+        if frameworks_dir.is_dir():
+            for dst_dep in frameworks_dir.rglob("*.dylib"):
+                src_dep = dylib_path.parent / dst_dep.name
+                if src_dep.is_file() and src_dep.resolve() != dst_dep.resolve():
+                    try:
+                        dst_dep.chmod(0o755)
+                        shutil.copy2(src_dep, dst_dep)
+                    except OSError:
+                        pass
         subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app_bundle)], check=True)
 
         dmg_stage = BUILD_DIR / "dmg_stage"
