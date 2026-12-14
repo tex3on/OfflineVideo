@@ -28,7 +28,7 @@ Drop your downloaded `.mp4`, `.mkv`, `.avi`, or `.mov` files into the library, w
   - **One-click `Download Season`** fetches and activates matching subtitles for every downloaded episode of the season in your library.
   - **Season `.zip` pack import** automatically distributes `SxxExx` subtitle files across all matching episodes.
 - **Live Subtitle & Playback Utilities**:
-  - Real-time subtitle font size, text color, background box opacity, vertical offset, and `+-0.5s` sync delay adjustment.
+  - Real-time subtitle font size, text color, background box opacity, vertical offset, sync delay adjustment (`±300s` in `±0.5s` / `±5s` steps), and subtitle speed (`0.800x–1.250x`, `±0.01` steps) to fix FPS drift.
   - Dual primary + secondary subtitles, playback speed (`0.5x` to `2.0x`), `A-B` segment loop, scene bookmarks, frame snapshots, Skip Intro, Sleep Timer, and Night Mode dialogue leveling.
 - **Smart Disk Refresh**: Replacing a media file at the same path (for example, swapping a dubbed file for an original-audio encode) automatically re-probes tracks, FPS, duration, and file hash on open.
 - **Bilingual Interface**: Instant live switching between **English (`EN`)** and **Russian (`RU`)** UI.
@@ -69,7 +69,7 @@ Grab the latest packaged archive from the [**Releases**](../../releases/latest) 
    ```bash
    xattr -dr com.apple.quarantine /Applications/OfflineVideo.app
    ```
-   *(Note: If your 2017 Intel Mac runs macOS 12 Monterey or macOS 13 Ventura and a cloud-built Homebrew dylib asks for a newer macOS SDK, run natively via `./install.sh` below — `requirements.txt` automatically selects a Monterey/Ventura-compatible `PySide6` universal wheel with full 2x Retina sharpness.)*
+   *(Note: If your 2017 Intel Mac runs macOS 12 Monterey or macOS 13 Ventura and a cloud-built dylib asks for a newer macOS SDK, run natively via `./install.sh` below — `requirements.txt` automatically selects a Monterey/Ventura-compatible `PySide6` universal wheel with full 2x Retina sharpness.)*
 
 ---
 
@@ -124,7 +124,7 @@ chmod +x install.sh OfflineVideo.command
   - Распознавание названий вида `Название 1-1.mp4` и `S01E01`, ранжирование по 64-битному хешу файла, IMDb ID и FPS без API-ключей.
   - Кнопка **«Скачать на сезон»** в один клик находит, скачивает и активирует английские субтитры для всех серий сезона в вашей библиотеке.
   - Импорт сезонных `.zip`-архивов автоматически распределяет файлы субтитров по соответствующим сериям.
-- **Настройка субтитров без задержек**: живое изменение размера шрифта, цвета текста, прозрачности подложки, отступа снизу и синхронизации (`+-0.5 с`).
+- **Настройка субтитров без задержек**: живое изменение размера шрифта, цвета текста, прозрачности подложки, отступа снизу, сдвига синхронизации (`±300 с`, шаги `±0.5 с` / `±5 с`) и скорости субтитров (`0.800x–1.250x`, шаг `±0.01`) против рассинхрона.
 - **Инструменты просмотра**: скорость `0.5x..2.0x`, петля отрезка `A-B`, закладки по сценам, снимки кадра, пропуск заставки, таймер сна, ночной режим речи, очередь просмотра, коллекции и история в профиле.
 - **Автообновление заменённых файлов**: если вы перекачали видеофайл в лучшее качество или с оригинальной озвучкой по тому же пути, приложение само обновит метаданные, дорожки и превью.
 
