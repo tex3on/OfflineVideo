@@ -125,6 +125,27 @@ class _SubtitleSearchWorker(QThread):
             self.failed.emit(str(exc), False, "")
 
 
+class _SubtitleResyncWorker(QThread):
+    finished_result = Signal(str)
+
+    def __init__(self, library_service, subtitle_id: int, parent=None) -> None:
+        super().__init__(parent)
+        self._svc = library_service
+        self._sid = int(subtitle_id)
+
+    def run(self) -> None:
+        try:
+            res = self._svc.resync_subtitle(self._sid)
+            if res.applied:
+                self.finished_result.emit("ok")
+            elif res.reason.startswith("already in sync"):
+                self.finished_result.emit("same")
+            else:
+                self.finished_result.emit("fail")
+        except Exception:
+            self.finished_result.emit("fail")
+
+
 class _SubtitleDownloadWorker(QThread):
     completed = Signal(object, str, str, list, int)
     failed = Signal(str, bool, str)
@@ -280,6 +301,7 @@ class VideoInfoPanel(QWidget):
     back_requested = Signal()
     subtitle_selected = Signal(int, str)
     subtitles_changed = Signal(int)
+    subtitle_timing_reset = Signal(int)
     video_updated = Signal(int)
     video_deleted = Signal(int)
     bookmark_jump_requested = Signal(float)
@@ -1099,6 +1121,11 @@ class VideoInfoPanel(QWidget):
         if self._video is None:
             return
         self._video = self.library_service.get_video(self._video.id) or self._video
+        try:
+            if self.library_service.dedupe_local_subtitles(self._video.id):
+                self._video = self.library_service.get_video(self._video.id) or self._video
+        except Exception:
+            pass
         self._local_subs = self.library_service.list_local_subtitles(self._video.id)
         self._clear_layout(self._local_subs_layout)
 
@@ -1157,10 +1184,42 @@ class VideoInfoPanel(QWidget):
             pick_btn.clicked.connect(lambda _=False, k=key: self._select_subtitle_key(k))
             row.addWidget(pick_btn)
 
+            if exists and Path(sub.file_path).suffix.lower() in {".srt", ".vtt"}:
+                sync_btn = QPushButton(i18n.escape_mnemonic(i18n.tr("info.sub_resync")), row_frame)
+                sync_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                sync_btn.clicked.connect(
+                    lambda _=False, sid=sub.id, b=sync_btn: self._on_resync_local_sub(sid, b)
+                )
+                row.addWidget(sync_btn)
+
             del_btn = SvgIconButton("close", icon_size=14, min_size=(30, 30), parent=row_frame)
             del_btn.clicked.connect(lambda _=False, sid=sub.id: self._on_remove_local_sub(sid))
             row.addWidget(del_btn)
             self._local_subs_layout.addWidget(row_frame)
+
+    def _on_resync_local_sub(self, subtitle_id: int, button: QPushButton) -> None:
+        button.setEnabled(False)
+        button.setText(i18n.escape_mnemonic(i18n.tr("info.sub_resync_busy")))
+        worker = _SubtitleResyncWorker(self.library_service, subtitle_id, self)
+        self._resync_worker = worker
+
+        def _done(kind: str) -> None:
+            try:
+                button.setText(i18n.escape_mnemonic(i18n.tr(f"info.sub_resync_{kind}")))
+                if kind == "ok":
+                    style = self.library_service.get_subtitle_style()
+                    style.delay_sec = 0.0
+                    style.speed = 1.0
+                    self.library_service.save_subtitle_style(style)
+                    self.subtitle_timing_reset.emit(int(subtitle_id))
+                    self._select_subtitle_key(f"ext:{subtitle_id}")
+                button.setEnabled(True)
+            except RuntimeError:
+                pass
+
+        worker.finished_result.connect(_done)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
 
     def refresh_bookmarks(self) -> None:
         if self._video is None:
@@ -2081,6 +2140,7 @@ class InfoView(QWidget):
     back_requested = Signal()
     subtitle_selected = Signal(int, str)
     subtitles_changed = Signal(int)
+    subtitle_timing_reset = Signal(int)
     video_updated = Signal(int)
     video_deleted = Signal(int)
     toast_requested = Signal(str, str)
@@ -2095,6 +2155,7 @@ class InfoView(QWidget):
         self.panel.back_requested.connect(self.back_requested.emit)
         self.panel.subtitle_selected.connect(self.subtitle_selected.emit)
         self.panel.subtitles_changed.connect(self.subtitles_changed.emit)
+        self.panel.subtitle_timing_reset.connect(self.subtitle_timing_reset.emit)
         self.panel.video_updated.connect(self.video_updated.emit)
         self.panel.video_deleted.connect(self.video_deleted.emit)
         self.panel.toast_requested.connect(self.toast_requested.emit)

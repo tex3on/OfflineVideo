@@ -41,6 +41,7 @@ from offline_video.ui.widgets import (
     HairlineDivider,
     LanguageSegmentedControl,
     NavRailButton,
+    NavRailFrame,
     ToastOverlay,
 )
 
@@ -154,8 +155,8 @@ class MainWindow(QMainWindow):
         else:
             self.setWindowIcon(QIcon(theme.load_logo_pixmap(config.LOGO_DIR, size=64)))
 
-    def _build_left_nav_rail(self) -> QFrame:
-        rail = QFrame(self.workspace_shell)
+    def _build_left_nav_rail(self) -> NavRailFrame:
+        rail = NavRailFrame(motion=self.motion, parent=self.workspace_shell)
         rail.setObjectName("LeftNavRail")
         rail.setFixedWidth(234)
         rail.setStyleSheet(f"QFrame#LeftNavRail {{ background-color: {theme.BG_SURFACE}; }}")
@@ -206,7 +207,7 @@ class MainWindow(QMainWindow):
             ("profile", "user_profile"),
             ("folders", "folder"),
         ):
-            btn = NavRailButton(icon_name, i18n.tr(self._nav_i18n_keys[key]), parent=rail)
+            btn = NavRailButton(icon_name, i18n.tr(self._nav_i18n_keys[key]), shared_pill=True, parent=rail)
             btn.clicked.connect(lambda _=False, k=key: self._select_nav_section(k))
             self._nav_buttons[key] = btn
             lay.addWidget(btn)
@@ -219,12 +220,12 @@ class MainWindow(QMainWindow):
         self._qf_lbl.setStyleSheet(f"font-size: 12px; font-weight: 600; color: {theme.TEXT_MUTED}; padding-left: 8px;")
         lay.addWidget(self._qf_lbl)
 
-        self._fav_qbtn = NavRailButton("star", "", parent=rail)
+        self._fav_qbtn = NavRailButton("star", "", shared_pill=True, parent=rail)
         self._fav_qbtn.clicked.connect(self._open_favorites_quick)
         self._nav_buttons["quick_favorites"] = self._fav_qbtn
         lay.addWidget(self._fav_qbtn)
 
-        self._unfin_qbtn = NavRailButton("clock", "", parent=rail)
+        self._unfin_qbtn = NavRailButton("clock", "", shared_pill=True, parent=rail)
         self._unfin_qbtn.clicked.connect(self._open_unfinished_quick)
         self._nav_buttons["quick_unfinished"] = self._unfin_qbtn
         lay.addWidget(self._unfin_qbtn)
@@ -243,7 +244,7 @@ class MainWindow(QMainWindow):
         lang_row.addWidget(self._lang_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
         lang_row.addStretch(1)
 
-        self._lang_switch = LanguageSegmentedControl(parent=rail)
+        self._lang_switch = LanguageSegmentedControl(motion=self.motion, parent=rail)
         self._lang_switch.language_selected.connect(self.set_ui_language)
         self._ru_lang_btn = self._lang_switch.ru_btn
         self._en_lang_btn = self._lang_switch.en_btn
@@ -342,10 +343,18 @@ class MainWindow(QMainWindow):
         self.info_view.retranslate_ui()
         self.player_view.retranslate_ui()
 
-    def _select_nav_section(self, key: str) -> None:
-        self._last_workspace_section = key
+    def _set_active_nav_key(self, active_key: str) -> None:
+        active_btn: NavRailButton | None = None
         for k, btn in self._nav_buttons.items():
-            btn.set_active(k == key)
+            is_act = k == active_key
+            btn.set_active(is_act)
+            if is_act:
+                active_btn = btn
+        self._nav_rail.set_active_button(active_btn, animate=True)
+
+    def _select_nav_section(self, key: str, *, direction: str = "auto") -> None:
+        self._last_workspace_section = key
+        self._set_active_nav_key(key)
 
         target_map = {
             "home": self.home_view,
@@ -356,7 +365,7 @@ class MainWindow(QMainWindow):
         }
         target = target_map.get(key, self.home_view)
         self.outer_stack.switch_to(self.workspace_shell, duration_ms=0)
-        self.workspace_stack.switch_to(target, duration_ms=220)
+        self.workspace_stack.switch_to(target, duration_ms=theme.MOTION_VIEW_MS, direction=direction)
         self._refresh_section(key)
 
     def _refresh_section(self, key: str) -> None:
@@ -374,14 +383,12 @@ class MainWindow(QMainWindow):
 
     def _open_favorites_quick(self) -> None:
         self._select_nav_section("library")
-        for k, btn in self._nav_buttons.items():
-            btn.set_active(k == "quick_favorites")
+        self._set_active_nav_key("quick_favorites")
         self.library_view.apply_quick_filter(media_type=None, status="favorites")
 
     def _open_unfinished_quick(self) -> None:
         self._select_nav_section("library")
-        for k, btn in self._nav_buttons.items():
-            btn.set_active(k == "quick_unfinished")
+        self._set_active_nav_key("quick_unfinished")
         self.library_view.apply_quick_filter(media_type=None, status="in_progress")
 
     def refresh_library(self) -> None:
@@ -394,10 +401,9 @@ class MainWindow(QMainWindow):
 
     def open_info(self, video_id: int) -> None:
         self.info_view.load_video(video_id)
-        for k, btn in self._nav_buttons.items():
-            btn.set_active(k == "library")
+        self._set_active_nav_key("library")
         self.outer_stack.switch_to(self.workspace_shell, duration_ms=0)
-        self.workspace_stack.switch_to(self.info_view, duration_ms=220)
+        self.workspace_stack.switch_to(self.info_view, duration_ms=theme.MOTION_VIEW_MS, direction="push")
 
     def open_player(self, video_id: int, start_pos_override: float | None = None) -> None:
         self.outer_stack.switch_to(self.player_view, duration_ms=0)
@@ -409,7 +415,7 @@ class MainWindow(QMainWindow):
         self.player_view.sync_overlays()
 
     def _return_from_info(self) -> None:
-        self._select_nav_section(self._last_workspace_section)
+        self._select_nav_section(self._last_workspace_section, direction="pop")
 
     def _return_from_player(self) -> None:
         if self.isFullScreen():
@@ -594,6 +600,12 @@ class MainWindow(QMainWindow):
                     return True
                 if key == Qt.Key.Key_F and not mods:
                     self.toggle_fullscreen()
+                    return True
+                if key == Qt.Key.Key_Z and not mods:
+                    self.player_view.nudge_subtitle_delay(-0.5)
+                    return True
+                if key == Qt.Key.Key_X and not mods:
+                    self.player_view.nudge_subtitle_delay(0.5)
                     return True
                 if key == Qt.Key.Key_Escape:
                     if self.player_view._drawer_open:

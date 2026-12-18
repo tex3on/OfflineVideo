@@ -69,6 +69,13 @@ def effective_duration(ms: int, *, reduced_motion: bool | None = None) -> int:
     return max(0, int(ms))
 
 
+def spring_curve(overshoot: float = 1.07) -> QEasingCurve:
+    """Tuned physical spring curve with subtle overshoot (no rubbery bounce)."""
+    curve = QEasingCurve(QEasingCurve.Type.OutBack)
+    curve.setOvershoot(max(0.4, float(overshoot)))
+    return curve
+
+
 class MotionController:
     """Shared motion timing helper honoring both user setting and OS animation preference."""
 
@@ -98,8 +105,9 @@ class AnimatedStack(QStackedWidget):
         super().__init__(parent)
         self._motion = motion or MotionController()
         self._protected_widgets: set[int] = set()
-        self._active_anim: QPropertyAnimation | None = None
+        self._active_anim: QAbstractAnimation | None = None
         self._anim_target: QWidget | None = None
+        self._anim_rest_pos: QPoint | None = None
 
     def set_motion_controller(self, motion: MotionController) -> None:
         self._motion = motion
@@ -126,15 +134,25 @@ class AnimatedStack(QStackedWidget):
         if self._anim_target is not None:
             if not self._is_protected(self._anim_target):
                 self._anim_target.setGraphicsEffect(None)
+                if self._anim_rest_pos is not None:
+                    self._anim_target.move(self._anim_rest_pos)
             self._anim_target = None
+            self._anim_rest_pos = None
 
-    def switch_to(self, target: QWidget, duration_ms: int = 220) -> None:
+    def switch_to(
+        self,
+        target: QWidget,
+        duration_ms: int = 230,
+        *,
+        direction: str = "auto",
+    ) -> None:
         idx = self.indexOf(target)
         if idx < 0:
             return
         current = self.currentWidget()
         if current is target:
             return
+        old_idx = self.indexOf(current) if current is not None else -1
 
         self._cleanup_active()
 
@@ -153,24 +171,49 @@ class AnimatedStack(QStackedWidget):
         target.setGraphicsEffect(effect)
         self.setCurrentWidget(target)
 
-        anim = QPropertyAnimation(effect, b"opacity", self)
-        anim.setDuration(eff_duration)
-        anim.setStartValue(0.0)
-        anim.setEndValue(1.0)
-        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._active_anim = anim
+        rest_pos = self.contentsRect().topLeft()
+        if direction == "push":
+            offset = QPoint(12, 0)
+        elif direction == "pop":
+            offset = QPoint(-12, 0)
+        else:
+            dy = 7 if (old_idx < 0 or idx >= old_idx) else -7
+            offset = QPoint(0, dy)
+
+        start_pos = rest_pos + offset
+        target.move(start_pos)
+
+        group = QParallelAnimationGroup(self)
+        op_anim = QPropertyAnimation(effect, b"opacity", group)
+        op_anim.setDuration(eff_duration)
+        op_anim.setStartValue(0.0)
+        op_anim.setEndValue(1.0)
+        op_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        group.addAnimation(op_anim)
+
+        pos_anim = QPropertyAnimation(target, b"pos", group)
+        pos_anim.setDuration(eff_duration)
+        pos_anim.setStartValue(start_pos)
+        pos_anim.setEndValue(rest_pos)
+        pos_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        group.addAnimation(pos_anim)
+
+        self._active_anim = group
         self._anim_target = target
+        self._anim_rest_pos = rest_pos
 
         def _on_finished() -> None:
             if self._anim_target is target and not self._is_protected(target):
                 target.setGraphicsEffect(None)
-            if self._active_anim is anim:
+                target.move(self.contentsRect().topLeft())
+            if self._active_anim is group:
                 self._active_anim = None
                 self._anim_target = None
-            anim.deleteLater()
+                self._anim_rest_pos = None
+            group.deleteLater()
 
-        anim.finished.connect(_on_finished)
-        anim.start()
+        group.finished.connect(_on_finished)
+        group.start()
 
 
 def stop_overlay_animation(widget: QWidget) -> None:
@@ -193,7 +236,8 @@ def animate_overlay_show(
     start_pos: QPoint | None = None,
     end_pos: QPoint | None = None,
     target_opacity: float = 1.0,
-    easing: QEasingCurve.Type = QEasingCurve.Type.OutCubic,
+    easing: QEasingCurve | QEasingCurve.Type = QEasingCurve.Type.OutCubic,
+    pos_easing: QEasingCurve | QEasingCurve.Type | None = None,
     on_finished: Callable[[], None] | None = None,
 ) -> None:
     stop_overlay_animation(widget)
@@ -229,7 +273,7 @@ def animate_overlay_show(
         pos_anim.setDuration(eff_ms)
         pos_anim.setStartValue(start_pos)
         pos_anim.setEndValue(end_pos)
-        pos_anim.setEasingCurve(easing)
+        pos_anim.setEasingCurve(pos_easing if pos_easing is not None else easing)
         group.addAnimation(pos_anim)
 
     setattr(widget, "_ov_active_anim", group)

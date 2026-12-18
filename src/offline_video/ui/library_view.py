@@ -4,7 +4,7 @@ import hashlib
 from pathlib import Path
 from typing import Iterable
 
-from PySide6.QtCore import QObject, QRunnable, Qt, Signal
+from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -182,18 +182,8 @@ class VideoCard(QFrame):
         self.setFixedWidth(card_width)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setObjectName("VideoCard")
-        self.setStyleSheet(
-            f"""
-            QFrame#VideoCard {{
-                background-color: {theme.BG_SURFACE};
-                border: 1px solid {theme.BORDER_HAIRLINE};
-                border-radius: 8px;
-            }}
-            QFrame#VideoCard:hover {{
-                border: 1px solid {theme.BORDER_HOVER};
-            }}
-            """
-        )
+        self._pressed = False
+        self._apply_card_style(pressed=False)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 10)
@@ -253,7 +243,7 @@ class VideoCard(QFrame):
             tooltip=i18n.tr("nav.favorites"),
             parent=self,
         )
-        fav_btn.clicked.connect(lambda: self.context_action.emit("toggle_favorite", self.item.id))
+        fav_btn.clicked.connect(lambda _=False, b=fav_btn: self._on_fav_clicked(b))
         title_row.addWidget(fav_btn)
 
         info_btn = SvgIconButton(
@@ -284,12 +274,52 @@ class VideoCard(QFrame):
             meta_row.addWidget(sub_lbl, 1)
         lay.addLayout(meta_row)
 
+    def _apply_card_style(self, *, pressed: bool) -> None:
+        border_hover = theme.ACCENT_PRIMARY if pressed else theme.BORDER_HOVER
+        bg_hover = theme.BG_SURFACE if pressed else theme.BG_CARD_HOVER
+        self.setStyleSheet(
+            f"""
+            QFrame#VideoCard {{
+                background-color: {theme.BG_SURFACE};
+                border: 1px solid {theme.BORDER_HAIRLINE};
+                border-radius: 8px;
+            }}
+            QFrame#VideoCard:hover {{
+                background-color: {bg_hover};
+                border: 1px solid {border_hover};
+            }}
+            """
+        )
+
+    def _on_fav_clicked(self, btn: SvgIconButton) -> None:
+        def _restore() -> None:
+            try:
+                btn.setIconSize(QSize(14, 14))
+            except RuntimeError:
+                pass
+
+        btn.setIconSize(QSize(17, 17))
+        QTimer.singleShot(130, _restore)
+        self.context_action.emit("toggle_favorite", self.item.id)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._pressed = True
+            self._apply_card_style(pressed=True)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
-            if self.item.file_exists:
-                self.play_requested.emit(self.item.id)
-            else:
-                self.info_requested.emit(self.item.id)
+            was_pressed = self._pressed
+            self._pressed = False
+            self._apply_card_style(pressed=False)
+            if was_pressed and self.rect().contains(event.position().toPoint()):
+                if self.item.file_exists:
+                    self.play_requested.emit(self.item.id)
+                else:
+                    self.info_requested.emit(self.item.id)
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -367,7 +397,7 @@ class VideoListRow(QFrame):
             tooltip=i18n.tr("nav.favorites"),
             parent=self,
         )
-        fav_btn.clicked.connect(lambda: self.context_action.emit("toggle_favorite", self.item.id))
+        fav_btn.clicked.connect(lambda _=False, b=fav_btn: self._on_fav_clicked(b))
         lay.addWidget(fav_btn)
 
         info_btn = QPushButton(i18n.escape_mnemonic(i18n.tr("btn.about_video")), self)

@@ -944,6 +944,39 @@ class LibraryService:
             ).fetchall()
             return [self._row_to_local_subtitle(row) for row in rows]
 
+    def dedupe_local_subtitles(self, video_id: int, prefer_id: int | None = None) -> int:
+        """Keep one subtitle per (language, title) for a video; returns how many duplicates were removed."""
+        subs = self.list_local_subtitles(int(video_id))
+        groups: dict[tuple[str, str], list[LocalSubtitle]] = {}
+        for s in subs:
+            groups.setdefault(((s.language_code or "").lower(), (s.title or "").strip().lower()), []).append(s)
+        video = self.get_video(int(video_id))
+        selected = str(getattr(video, "selected_subtitle_key", "") or "")
+        removed = 0
+        for items in groups.values():
+            if len(items) < 2:
+                continue
+            keep = next((s for s in items if prefer_id is not None and s.id == prefer_id), None)
+            if keep is None:
+                keep = next((s for s in items if f"ext:{s.id}" == selected), None)
+            if keep is None:
+                keep = max(items, key=lambda s: s.id)
+            for s in items:
+                if s.id == keep.id:
+                    continue
+                if f"ext:{s.id}" == selected:
+                    self.update_playback_state(int(video_id), selected_subtitle_key=f"ext:{keep.id}")
+                    selected = f"ext:{keep.id}"
+                orig = Path(s.file_path).with_suffix(Path(s.file_path).suffix + ".orig")
+                self.remove_local_subtitle(int(s.id), delete_file=True)
+                try:
+                    if orig.is_file():
+                        orig.unlink()
+                except OSError:
+                    pass
+                removed += 1
+        return removed
+
     def add_local_subtitle(
         self,
         video_id: int,
@@ -985,7 +1018,72 @@ class LibraryService:
                 "SELECT * FROM local_subtitles WHERE id = ?",
                 (cur.lastrowid,),
             ).fetchone()
-            return self._row_to_local_subtitle(row)
+            video_row = conn.execute(
+                "SELECT file_path FROM videos WHERE id = ?",
+                (int(video_id),),
+            ).fetchone()
+            saved = self._row_to_local_subtitle(row)
+        try:
+            self.dedupe_local_subtitles(int(video_id), prefer_id=int(saved.id))
+        except Exception:
+            pass
+        if video_row is not None:
+            self._schedule_subtitle_autosync(int(saved.id), Path(str(video_row["file_path"])), Path(file_path))
+        return saved
+
+    def resync_subtitle(self, subtitle_id: int):
+        """Re-run auto-sync from the original file (restores the `.orig` backup first). Blocking."""
+        from offline_video.subtitles.autosync import SyncResult, autosync_subtitle_file
+
+        with self.db.read() as conn:
+            row = conn.execute(
+                "SELECT s.file_path AS sub_path, v.file_path AS video_path "
+                "FROM local_subtitles s JOIN videos v ON v.id = s.video_id WHERE s.id = ?",
+                (int(subtitle_id),),
+            ).fetchone()
+        if row is None:
+            return SyncResult(False, reason="not found")
+        sub_path = Path(str(row["sub_path"]))
+        backup = sub_path.with_suffix(sub_path.suffix + ".orig")
+        if backup.is_file():
+            sub_path.write_text(backup.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+        res = autosync_subtitle_file(Path(str(row["video_path"])), sub_path)
+        self.set_setting(
+            f"subsync.{int(subtitle_id)}",
+            {
+                "applied": res.applied,
+                "speed": round(res.speed, 6),
+                "offset_sec": round(res.offset_sec, 2),
+                "score": round(res.score, 3),
+                "segments": int(getattr(res, "segments", 1)),
+                "reason": res.reason,
+            },
+        )
+        return res
+
+    def _schedule_subtitle_autosync(self, subtitle_id: int, video_path: Path, sub_path: Path) -> None:
+        """Align a freshly saved subtitle to the audio in a background thread (never blocks the UI)."""
+        import threading
+
+        def _job() -> None:
+            try:
+                from offline_video.subtitles.autosync import autosync_subtitle_file
+
+                res = autosync_subtitle_file(video_path, sub_path)
+                self.set_setting(
+                    f"subsync.{subtitle_id}",
+                    {
+                        "applied": res.applied,
+                        "speed": round(res.speed, 6),
+                        "offset_sec": round(res.offset_sec, 2),
+                        "score": round(res.score, 3),
+                        "reason": res.reason,
+                    },
+                )
+            except Exception:
+                pass
+
+        threading.Thread(target=_job, name=f"subsync-{subtitle_id}", daemon=True).start()
 
     def remove_local_subtitle(self, subtitle_id: int, delete_file: bool = True) -> None:
         sub_path: Path | None = None

@@ -570,7 +570,6 @@ class AudioPopover(FloatingPopover):
 
 class SubtitleTrackPopover(FloatingPopover):
     primary_selected = Signal(str)
-    secondary_selected = Signal(str)
     open_assistant_requested = Signal()
 
     def __init__(self, owner: QWidget, motion: MotionController) -> None:
@@ -594,15 +593,6 @@ class SubtitleTrackPopover(FloatingPopover):
         scroll.setWidget(inner)
         lay.addWidget(scroll)
 
-        lay.addWidget(HairlineDivider(parent=self))
-
-        self._head2 = QLabel("", self)
-        self._head2.setProperty("role", "section")
-        lay.addWidget(self._head2)
-        self._sec_box = QVBoxLayout()
-        self._sec_box.setSpacing(4)
-        lay.addLayout(self._sec_box)
-
         self._find_btn = QPushButton("", self)
         self._find_btn.setIcon(theme.render_svg_icon("search", size=14))
         self._find_btn.clicked.connect(self.open_assistant_requested.emit)
@@ -611,7 +601,6 @@ class SubtitleTrackPopover(FloatingPopover):
 
     def retranslate_ui(self) -> None:
         self._head1.setText(i18n.tr("pop.subs_primary"))
-        self._head2.setText(i18n.tr("pop.subs_secondary"))
         self._find_btn.setText(i18n.escape_mnemonic(i18n.tr("pop.subs_find")))
 
     def populate(
@@ -621,7 +610,7 @@ class SubtitleTrackPopover(FloatingPopover):
         active_key: str,
         secondary_key: str,
     ) -> None:
-        for box in (self._inner_lay, self._sec_box):
+        for box in (self._inner_lay,):
             while box.count():
                 item = box.takeAt(0)
                 if item.widget():
@@ -646,12 +635,6 @@ class SubtitleTrackPopover(FloatingPopover):
             rb.setChecked((active_key or "") == key)
             rb.toggled.connect(lambda checked, k=key: checked and self.primary_selected.emit(k))
             self._inner_lay.addWidget(rb)
-
-        for key, label in options:
-            rb2 = QRadioButton(i18n.escape_mnemonic(label), self)
-            rb2.setChecked((secondary_key or "") == key)
-            rb2.toggled.connect(lambda checked, k=key: checked and self.secondary_selected.emit(k))
-            self._sec_box.addWidget(rb2)
 
 
 class SubtitleStylePopover(FloatingPopover):
@@ -1043,7 +1026,6 @@ class PlayerView(QWidget):
         self.audio_popover.night_mode_toggled.connect(self._on_night_mode_toggled)
 
         self.subs_popover.primary_selected.connect(self._on_primary_sub_selected)
-        self.subs_popover.secondary_selected.connect(self._on_secondary_sub_selected)
         self.subs_popover.open_assistant_requested.connect(self._open_drawer_from_popover)
 
         self.style_popover.style_changed.connect(self._on_style_changed)
@@ -1052,6 +1034,7 @@ class PlayerView(QWidget):
         self.info_drawer.panel.back_requested.connect(self.close_info_drawer)
         self.info_drawer.panel.subtitle_selected.connect(self._on_drawer_subtitle_selected)
         self.info_drawer.panel.subtitles_changed.connect(self._on_drawer_subtitles_changed)
+        self.info_drawer.panel.subtitle_timing_reset.connect(self._on_subtitle_timing_reset)
         self.info_drawer.panel.bookmark_jump_requested.connect(self._on_seek_requested)
         self.info_drawer.panel.video_updated.connect(self._on_drawer_video_updated)
 
@@ -1251,7 +1234,7 @@ class PlayerView(QWidget):
             if pref is not None and pref.skip_intro_sec > 0:
                 self._skip_intro_sec = pref.skip_intro_sec
 
-        secondary_key = getattr(item, "selected_secondary_subtitle_key", "") or ""
+        secondary_key = ""
         load_kwargs = {
             "start_pos_sec": start_pos,
             "speed": item.playback_speed or 1.0,
@@ -1526,6 +1509,25 @@ class PlayerView(QWidget):
         self.engine.apply_subtitle_style(style)
         self._pending_subtitle_style = style
         self._style_save_timer.start()
+
+    def _on_subtitle_timing_reset(self, subtitle_id: int = 0) -> None:
+        """After an auto re-sync, reset manual delay/speed and reload the rewritten subtitle in mpv."""
+        self._style_save_timer.stop()
+        self._pending_subtitle_style = None
+        style = self.library_service.get_subtitle_style()
+        self.engine.apply_subtitle_style(style)
+        self.style_popover.load_style(style)
+        if subtitle_id and hasattr(self.engine, "reload_external_subtitle"):
+            sub = self._find_local_sub_by_key(f"ext:{int(subtitle_id)}")
+            self.engine.reload_external_subtitle(int(subtitle_id), sub)
+
+    def nudge_subtitle_delay(self, delta_sec: float) -> None:
+        """Quick hotkey nudge (-0.5s / +0.5s) for live subtitle sync with toast feedback."""
+        style = self._pending_subtitle_style or self.library_service.get_subtitle_style()
+        style.delay_sec = max(-300.0, min(300.0, round(float(style.delay_sec) + float(delta_sec), 2)))
+        self.style_popover.load_style(style)
+        self._on_style_changed(style)
+        self.toast_requested.emit(f"{i18n.tr('pop.sync_offset')}: {style.delay_sec:+.1f}s", "info")
 
     def flush_pending_subtitle_style(self) -> None:
         self._style_save_timer.stop()

@@ -180,6 +180,11 @@ STRINGS: dict[str, dict[str, str]] = {
     "info.sub_local_badge": {"ru": "Локально", "en": "Local"},
     "info.sub_missing_badge": {"ru": "Файл отсутствует", "en": "Missing"},
     "info.sub_active": {"ru": "Активны", "en": "Active"},
+    "info.sub_resync": {"ru": "Синхронизировать", "en": "Re-sync"},
+    "info.sub_resync_busy": {"ru": "Анализ звука", "en": "Analyzing"},
+    "info.sub_resync_ok": {"ru": "Синхронизировано", "en": "Synced"},
+    "info.sub_resync_same": {"ru": "Уже совпадает", "en": "Already in sync"},
+    "info.sub_resync_fail": {"ru": "Не уверен", "en": "Not sure"},
     "info.sub_pick": {"ru": "Выбрать", "en": "Select"},
     "info.search_head": {"ru": "Поиск субтитров", "en": "Find Subtitles"},
     "info.search_desc": {

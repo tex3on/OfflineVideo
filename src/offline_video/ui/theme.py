@@ -11,6 +11,7 @@ from PySide6.QtSvg import QSvgRenderer
 # Kino Slate palette (DESIGN_SPEC.md §4)
 BG_CANVAS = "#111214"
 BG_SURFACE = "#181A1E"
+BG_CARD_HOVER = "#1D2026"
 BG_ELEVATED = "#202329"
 BG_ELEVATED_HOVER = "#262A31"
 BG_PLAYER_HUD = "rgba(17, 18, 20, 0.88)"
@@ -24,7 +25,16 @@ TEXT_MUTED = "#848B96"
 
 ACCENT_PRIMARY = "#E2A84B"
 ACCENT_HOVER = "#ECBA68"
+ACCENT_PRESS = "#C9923B"
 ON_ACCENT = "#111214"
+
+# Unified motion tokens (humanized-ui-craft + deck-design-and-motion)
+MOTION_PRESS_MS = 95
+MOTION_FAST_MS = 140
+MOTION_POPOVER_MS = 175
+MOTION_PILL_MS = 220
+MOTION_VIEW_MS = 230
+SPRING_OVERSHOOT = 1.07
 
 STATUS_SUCCESS = "#4EA874"
 STATUS_WARNING = "#D99B38"
@@ -657,6 +667,8 @@ def build_app_stylesheet() -> str:
     }}
     QPushButton:pressed {{
         background-color: {BG_SURFACE};
+        padding-top: 8px;
+        padding-bottom: 6px;
     }}
     QPushButton:focus-visible {{
         border: 2px solid {BORDER_FOCUS};
@@ -675,6 +687,12 @@ def build_app_stylesheet() -> str:
     QPushButton[variant="primary"]:hover {{
         background-color: {ACCENT_HOVER};
         border-color: {ACCENT_HOVER};
+    }}
+    QPushButton[variant="primary"]:pressed {{
+        background-color: {ACCENT_PRESS};
+        border-color: {ACCENT_PRESS};
+        padding-top: 8px;
+        padding-bottom: 6px;
     }}
     QPushButton[variant="primary"]:disabled {{
         background-color: {BG_ELEVATED};

@@ -1,9 +1,22 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Iterable
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QAbstractAnimation,
+    QEasingCurve,
+    QEvent,
+    QPoint,
+    QPropertyAnimation,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -32,6 +45,7 @@ from offline_video.ui.animations import (
     MotionController,
     animate_overlay_hide,
     animate_overlay_show,
+    spring_curve,
     stop_overlay_animation,
 )
 
@@ -214,6 +228,7 @@ class FloatingOverlayWindow(QWidget):
         start_pos: QPoint | None = None,
         end_pos: QPoint | None = None,
         target_opacity: float = 1.0,
+        pos_easing: QEasingCurve | QEasingCurve.Type | None = None,
     ) -> None:
         animate_overlay_show(
             self,
@@ -222,6 +237,7 @@ class FloatingOverlayWindow(QWidget):
             start_pos=start_pos,
             end_pos=end_pos,
             target_opacity=target_opacity,
+            pos_easing=pos_easing,
         )
 
     def hide_animated(
@@ -265,6 +281,7 @@ class FloatingPopover(FloatingOverlayWindow):
             """
         )
         self._installed_filter = False
+        self._last_origin_dx = 0
 
     def open_above(self, anchor_widget: QWidget) -> None:
         self.adjustSize()
@@ -283,21 +300,29 @@ class FloatingPopover(FloatingOverlayWindow):
                 desired_x = max(min_ox, min(desired_x, max_ox))
 
         end_pos = self.clamp_to_screen(anchor_top_left, QPoint(desired_x, desired_y), self.size())
-        start_pos = QPoint(end_pos.x(), end_pos.y() + 4)
+        pop_center_x = end_pos.x() + (self.width() // 2)
+        self._last_origin_dx = max(-24, min(24, int(round((anchor_center_x - pop_center_x) * 0.22))))
+        start_pos = QPoint(end_pos.x() + self._last_origin_dx, end_pos.y() + 10)
 
         app = QApplication.instance()
         if app is not None and not self._installed_filter:
             app.installEventFilter(self)
             self._installed_filter = True
 
-        self.show_animated(duration_ms=150, start_pos=start_pos, end_pos=end_pos)
+        self.show_animated(
+            duration_ms=theme.MOTION_POPOVER_MS,
+            start_pos=start_pos,
+            end_pos=end_pos,
+            pos_easing=spring_curve(1.06),
+        )
         self.raise_()
         self.setFocus(Qt.FocusReason.PopupFocusReason)
 
     def close_popover(self) -> None:
         self._remove_filter()
         if self.isVisible():
-            self.hide_animated(duration_ms=130)
+            exit_pos = QPoint(self.x() + int(round(self._last_origin_dx * 0.5)), self.y() + 5)
+            self.hide_animated(duration_ms=110, end_pos=exit_pos)
         self.closed.emit()
 
     def _remove_filter(self) -> None:
@@ -409,32 +434,48 @@ class _SeekHoverPill(FloatingOverlayWindow):
     def __init__(self, owner: QWidget) -> None:
         super().__init__(owner, non_activating=True, transparent_for_input=True)
         self.setObjectName("SeekHoverPill")
-        self.setStyleSheet(
-            f"""
-            QWidget#SeekHoverPill {{
-                background-color: {theme.BG_ELEVATED};
-                border: 1px solid {theme.BORDER_HAIRLINE};
-                border-radius: 5px;
-            }}
-            """
-        )
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(7, 3, 7, 3)
-        self._label = QLabel("00:00", self)
-        self._label.setStyleSheet(
-            f"font-family: {theme.FONT_MONO}; font-size: 12px; color: {theme.TEXT_PRIMARY};"
-        )
-        layout.addWidget(self._label)
+        self._tilt_deg: float = 0.0
+        self._text: str = "00:00"
+        self.setFixedSize(64, 24)
+        self.setStyleSheet("QWidget#SeekHoverPill { background: transparent; border: none; }")
 
-    def show_time(self, text: str, global_anchor: QPoint) -> None:
-        self._label.setText(text)
-        self.adjustSize()
-        desired = QPoint(global_anchor.x() - self.width() // 2, global_anchor.y() - self.height() - 10)
+    def show_time(self, text: str, global_anchor: QPoint, tilt_deg: float = 0.0) -> None:
+        self._text = text
+        self._tilt_deg = max(-14.0, min(14.0, float(tilt_deg)))
+        fm = QFontMetrics(self.font())
+        w = max(56, fm.horizontalAdvance(text) + 20)
+        if self.width() != w:
+            self.setFixedSize(w, 26)
+        lag_px = int(round(self._tilt_deg * 0.35))
+        desired = QPoint(global_anchor.x() - self.width() // 2 + lag_px, global_anchor.y() - self.height() - 8)
         self.move(self.clamp_to_screen(global_anchor, desired, self.size()))
         if not self.isVisible():
             self.setWindowOpacity(1.0)
             self.show()
+        self.update()
         self.raise_()
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = float(self.width()), float(self.height())
+        painter.translate(w / 2.0, h)
+        if abs(self._tilt_deg) > 0.15:
+            painter.shear(self._tilt_deg * -0.012, 0.0)
+        painter.translate(-w / 2.0, -h)
+
+        box = QRectF(2.0, 1.5, w - 4.0, h - 3.0)
+        painter.setBrush(QColor(theme.BG_ELEVATED))
+        painter.setPen(QPen(QColor(theme.BORDER_HOVER), 1.0))
+        painter.drawRoundedRect(box, 5.0, 5.0)
+
+        font = QFont(self.font())
+        font.setPixelSize(12)
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        painter.setPen(QColor(theme.TEXT_PRIMARY))
+        painter.drawText(box, Qt.AlignmentFlag.AlignCenter, self._text)
+        painter.end()
 
 
 class SeekSlider(QWidget):
@@ -460,12 +501,35 @@ class SeekSlider(QWidget):
         self._hovered: bool = False
         self._dragging: bool = False
         self._drag_pos_sec: float = 0.0
+        self._hover_t: float = 0.0
+        self._tilt_deg: float = 0.0
+        self._last_hover_x: float | None = None
+        self._last_hover_ts: float = 0.0
         self._hover_pill: _SeekHoverPill | None = (
             _SeekHoverPill(owner_window) if owner_window is not None else None
         )
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(16)
+        self._anim_timer.timeout.connect(self._tick_visual_spring)
         self.setFixedHeight(22)
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def _tick_visual_spring(self) -> None:
+        target_t = 1.0 if (self._hovered or self._dragging) else 0.0
+        self._hover_t += (target_t - self._hover_t) * 0.34
+        self._tilt_deg *= 0.78
+        if abs(target_t - self._hover_t) < 0.015 and abs(self._tilt_deg) < 0.15:
+            self._hover_t = target_t
+            self._tilt_deg = 0.0
+            self._anim_timer.stop()
+        if self._hover_pill is not None and self._hover_pill.isVisible() and self._last_hover_x is not None:
+            pad = 7.0
+            clamped_x = max(pad, min(self.width() - pad, self._last_hover_x))
+            sec = self._x_to_seconds(clamped_x)
+            global_pt = self.mapToGlobal(QPoint(int(round(clamped_x)), 0))
+            self._hover_pill.show_time(theme.format_duration(sec), global_pt, self._tilt_deg)
+        self.update()
 
     def set_duration(self, duration_sec: float) -> None:
         self._duration = max(0.0, float(duration_sec))
@@ -497,12 +561,17 @@ class SeekSlider(QWidget):
 
     def enterEvent(self, event) -> None:  # noqa: N802
         self._hovered = True
+        if not self._anim_timer.isActive():
+            self._anim_timer.start()
         self.update()
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         self._hovered = False
+        self._last_hover_x = None
         self.hide_preview()
+        if not self._anim_timer.isActive():
+            self._anim_timer.start()
         self.update()
         super().leaveEvent(event)
 
@@ -543,11 +612,21 @@ class SeekSlider(QWidget):
     def _update_hover_pill(self, local_x: float) -> None:
         if self._hover_pill is None or self._duration <= 0.0:
             return
+        now = time.perf_counter()
+        if self._last_hover_x is not None and self._last_hover_ts > 0.0:
+            dt_ms = max(4.0, (now - self._last_hover_ts) * 1000.0)
+            vel = (local_x - self._last_hover_x) / dt_ms
+            inst_tilt = max(-14.0, min(14.0, -vel * 18.0))
+            self._tilt_deg = self._tilt_deg * 0.55 + inst_tilt * 0.45
+            if not self._anim_timer.isActive():
+                self._anim_timer.start()
+        self._last_hover_x = local_x
+        self._last_hover_ts = now
         pad = 7.0
         clamped_x = max(pad, min(self.width() - pad, local_x))
         sec = self._x_to_seconds(clamped_x)
         global_pt = self.mapToGlobal(QPoint(int(round(clamped_x)), 0))
-        self._hover_pill.show_time(theme.format_duration(sec), global_pt)
+        self._hover_pill.show_time(theme.format_duration(sec), global_pt, self._tilt_deg)
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
         painter = QPainter(self)
@@ -555,7 +634,8 @@ class SeekSlider(QWidget):
 
         pad = 7.0
         track_w = max(1.0, self.width() - pad * 2.0)
-        track_h = 6.0 if (self._hovered or self._dragging) else 4.0
+        t_vis = self._hover_t if self._anim_timer.isActive() else (1.0 if (self._hovered or self._dragging) else 0.0)
+        track_h = 4.0 + 2.4 * t_vis
         track_y = (self.height() - track_h) / 2.0
 
         # Background track
@@ -594,13 +674,13 @@ class SeekSlider(QWidget):
                 painter.drawRect(QRectF(bx, track_y - 2.0, 2.0, track_h + 4.0))
 
         # Thumb
-        if self._hovered or self._dragging or ratio > 0.0:
+        if self._hovered or self._dragging or t_vis > 0.02 or ratio > 0.0:
             cx = pad + fill_w
             cy = self.height() / 2.0
-            radius = 6.5 if (self._hovered or self._dragging) else 4.5
+            radius = 4.5 + 2.3 * t_vis
             painter.setBrush(QColor(theme.TEXT_PRIMARY))
             painter.setPen(QPen(QColor(theme.ACCENT_PRIMARY), 2.0))
-            painter.drawEllipse(QPoint(int(round(cx)), int(round(cy))), int(radius), int(radius))
+            painter.drawEllipse(QRectF(cx - radius, cy - radius, radius * 2.0, radius * 2.0))
 
         painter.end()
 
@@ -759,13 +839,113 @@ class StarRatingWidget(QWidget):
         self._value_label.setText(f"{self._rating}/5" if self._rating else i18n.tr("info.no_rating"))
 
 
+class _NavGlidePill(QWidget):
+    """Single shared active-tab indicator that glides and resizes across nav items."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.hide()
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        box = QRectF(0.5, 0.5, max(1.0, self.width() - 1.0), max(1.0, self.height() - 1.0))
+        painter.setBrush(QColor(theme.BG_ELEVATED))
+        painter.setPen(QPen(QColor(theme.BORDER_HAIRLINE), 1.0))
+        painter.drawRoundedRect(box, 6.0, 6.0)
+
+        pill_h = 16.0
+        pill_y = (self.height() - pill_h) / 2.0
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(theme.ACCENT_PRIMARY))
+        painter.drawRoundedRect(QRectF(3.0, pill_y, 3.0, pill_h), 1.5, 1.5)
+        painter.end()
+
+
+class NavRailFrame(QFrame):
+    """Left navigation rail hosting a single spring-gliding active pill (Tap pill glide)."""
+
+    def __init__(
+        self,
+        motion: MotionController | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._motion = motion or MotionController()
+        self._pill = _NavGlidePill(self)
+        self._pill.lower()
+        self._active_btn: NavRailButton | None = None
+        self._anim: QPropertyAnimation | None = None
+
+    def set_active_button(self, button: NavRailButton | None, *, animate: bool = True) -> None:
+        prev = self._active_btn
+        self._active_btn = button
+        if button is None:
+            if self._anim is not None and self._anim.state() == QAbstractAnimation.State.Running:
+                self._anim.stop()
+            self._pill.hide()
+            return
+
+        target_rect = button.geometry()
+        if target_rect.width() <= 4 or target_rect.height() <= 4:
+            QTimer.singleShot(0, lambda: self.sync_pill(animate=False))
+            return
+
+        eff_ms = self._motion.duration(theme.MOTION_PILL_MS) if animate else 0
+        if not self._pill.isVisible() or prev is None or prev is button or eff_ms <= 0 or not self.isVisible():
+            if self._anim is not None and self._anim.state() == QAbstractAnimation.State.Running:
+                self._anim.stop()
+            self._pill.setGeometry(target_rect)
+            self._pill.show()
+            self._pill.lower()
+            return
+
+        start_rect = self._pill.geometry()
+        if self._anim is not None and self._anim.state() == QAbstractAnimation.State.Running:
+            self._anim.stop()
+        anim = QPropertyAnimation(self._pill, b"geometry", self)
+        anim.setDuration(eff_ms)
+        anim.setStartValue(start_rect)
+        anim.setEndValue(target_rect)
+        anim.setEasingCurve(spring_curve(1.06))
+        self._anim = anim
+        self._pill.show()
+        self._pill.lower()
+        anim.start()
+
+    def sync_pill(self, *, animate: bool = False) -> None:
+        if self._active_btn is not None:
+            self.set_active_button(self._active_btn, animate=animate)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self._active_btn is not None and (
+            self._anim is None or self._anim.state() != QAbstractAnimation.State.Running
+        ):
+            self._pill.setGeometry(self._active_btn.geometry())
+            self._pill.lower()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        QTimer.singleShot(0, lambda: self.sync_pill(animate=False))
+
+
 class NavRailButton(QPushButton):
     """Left navigation rail item with 3px rounded amber active bar and crisp monochrome SVG."""
 
-    def __init__(self, icon_name: str, label: str, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        icon_name: str,
+        label: str,
+        *,
+        shared_pill: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(i18n.escape_mnemonic(label), parent)
         self._icon_name = icon_name
         self._active = False
+        self._shared_pill = bool(shared_pill)
         self.setAccessibleName(label)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setCheckable(True)
@@ -785,7 +965,7 @@ class NavRailButton(QPushButton):
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
         super().paintEvent(event)
-        if self._active:
+        if self._active and not self._shared_pill:
             painter = QPainter(self)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             painter.setPen(Qt.PenStyle.NoPen)
@@ -799,17 +979,22 @@ class NavRailButton(QPushButton):
         color = theme.ACCENT_PRIMARY if self._active else theme.TEXT_SECONDARY
         self.setIcon(theme.render_svg_icon(self._icon_name, size=17, color=color))
         if self._active:
+            bg = "transparent" if self._shared_pill else theme.BG_ELEVATED
+            border = "1px solid transparent" if self._shared_pill else f"1px solid {theme.BORDER_HAIRLINE}"
             self.setStyleSheet(
                 f"""
                 NavRailButton {{
-                    background-color: {theme.BG_ELEVATED};
+                    background-color: {bg};
                     color: {theme.TEXT_PRIMARY};
-                    border: 1px solid {theme.BORDER_HAIRLINE};
+                    border: {border};
                     border-radius: 6px;
                     text-align: left;
                     padding: 7px 12px 7px 12px;
                     font-size: 13px;
                     font-weight: 600;
+                }}
+                NavRailButton:pressed {{
+                    padding: 8px 12px 6px 12px;
                 }}
                 """
             )
@@ -827,8 +1012,11 @@ class NavRailButton(QPushButton):
                     font-weight: 500;
                 }}
                 NavRailButton:hover {{
-                    background-color: {theme.BG_ELEVATED};
+                    background-color: rgba(32, 35, 41, 0.65);
                     color: {theme.TEXT_PRIMARY};
+                }}
+                NavRailButton:pressed {{
+                    padding: 8px 12px 6px 12px;
                 }}
                 """
             )
@@ -975,12 +1163,19 @@ class CompactStepper(QFrame):
 
 
 class LanguageSegmentedControl(QFrame):
-    """Compact recessed RU | EN segmented pill switcher."""
+    """Compact recessed RU | EN segmented pill switcher with gliding active capsule."""
 
     language_selected = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        motion: MotionController | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
+        self._motion = motion or MotionController()
+        self._anim: QPropertyAnimation | None = None
+        self._active_code: str = ""
         self.setObjectName("LanguageSegmentedControl")
         self.setFixedSize(78, 28)
         self.setStyleSheet(
@@ -989,6 +1184,21 @@ class LanguageSegmentedControl(QFrame):
                 background-color: {theme.BG_CANVAS};
                 border: 1px solid {theme.BORDER_HAIRLINE};
                 border-radius: 7px;
+            }}
+            """
+        )
+
+        self._pill = QFrame(self)
+        self._pill.setObjectName("LangGlidePill")
+        self._pill.setFixedSize(35, 22)
+        self._pill.move(3, 3)
+        self._pill.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._pill.setStyleSheet(
+            f"""
+            QFrame#LangGlidePill {{
+                background-color: {theme.BG_ELEVATED_HOVER};
+                border: 1px solid {theme.BORDER_HOVER};
+                border-radius: 5px;
             }}
             """
         )
@@ -1009,45 +1219,52 @@ class LanguageSegmentedControl(QFrame):
 
         lay.addWidget(self.ru_btn)
         lay.addWidget(self.en_btn)
-        self.set_active_language(i18n.get_lang())
+        self._pill.lower()
+        self.set_active_language(i18n.get_lang(), animate=False)
 
-    def set_active_language(self, lang: str) -> None:
+    def set_active_language(self, lang: str, *, animate: bool = True) -> None:
         norm = "en" if (lang or "").strip().lower() == "en" else "ru"
+        changed = bool(self._active_code) and (self._active_code != norm)
+        self._active_code = norm
+        target_x = 3 if norm == "ru" else 40
+        target_pos = QPoint(target_x, 3)
+
+        eff_ms = self._motion.duration(180) if (animate and changed and self.isVisible()) else 0
+        if self._anim is not None and self._anim.state() == QAbstractAnimation.State.Running:
+            self._anim.stop()
+        if eff_ms > 0:
+            anim = QPropertyAnimation(self._pill, b"pos", self)
+            anim.setDuration(eff_ms)
+            anim.setStartValue(self._pill.pos())
+            anim.setEndValue(target_pos)
+            anim.setEasingCurve(spring_curve(1.08))
+            self._anim = anim
+            anim.start()
+        else:
+            self._pill.move(target_pos)
+
         for code, btn in (("ru", self.ru_btn), ("en", self.en_btn)):
             active = code == norm
             btn.setProperty("active", "true" if active else "false")
-            if active:
-                btn.setStyleSheet(
-                    f"""
-                    QPushButton {{
-                        background-color: {theme.BG_ELEVATED_HOVER};
-                        color: {theme.TEXT_PRIMARY};
-                        border: 1px solid {theme.BORDER_HOVER};
-                        border-radius: 5px;
-                        min-height: 0px;
-                        padding: 0px;
-                        font-size: 11px;
-                        font-weight: 600;
-                    }}
-                    """
-                )
-            else:
-                btn.setStyleSheet(
-                    f"""
-                    QPushButton {{
-                        background-color: transparent;
-                        color: {theme.TEXT_MUTED};
-                        border: 1px solid transparent;
-                        border-radius: 5px;
-                        min-height: 0px;
-                        padding: 0px;
-                        font-size: 11px;
-                        font-weight: 500;
-                    }}
-                    QPushButton:hover {{
-                        color: {theme.TEXT_PRIMARY};
-                        background-color: rgba(38, 42, 49, 0.45);
-                    }}
-                    """
-                )
+            fg = theme.TEXT_PRIMARY if active else theme.TEXT_MUTED
+            weight = 600 if active else 500
+            hover_bg = "transparent" if active else "rgba(38, 42, 49, 0.45)"
+            btn.setStyleSheet(
+                f"""
+                QPushButton {{
+                    background-color: transparent;
+                    color: {fg};
+                    border: 1px solid transparent;
+                    border-radius: 5px;
+                    min-height: 0px;
+                    padding: 0px;
+                    font-size: 11px;
+                    font-weight: {weight};
+                }}
+                QPushButton:hover {{
+                    color: {theme.TEXT_PRIMARY};
+                    background-color: {hover_bg};
+                }}
+                """
+            )
 

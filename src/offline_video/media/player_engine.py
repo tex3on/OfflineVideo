@@ -109,6 +109,7 @@ class PlayerEngine(QObject):
 
         self._external_sub_sids: dict[int, int] = {}
         self._external_sub_paths: dict[str, int] = {}
+        self._external_sub_mtimes: dict[int, int] = {}
 
         self._file_loaded_event = threading.Event()
         self._load_error: str = ""
@@ -435,12 +436,46 @@ class PlayerEngine(QObject):
         if sid is not None and sid > 0:
             self._external_sub_sids[local_sub.id] = sid
             self._external_sub_paths[_norm_path_key(sub_path)] = sid
+            try:
+                self._external_sub_mtimes[local_sub.id] = sub_path.stat().st_mtime_ns
+            except OSError:
+                pass
             if select:
                 try:
                     self._mpv.sid = sid
                 except Exception:
                     pass
         return sid
+
+    def reload_external_subtitle(self, sub_id: int, local_sub: LocalSubtitle | None = None) -> bool:
+        """Reload a modified external subtitle file from disk into the active mpv session."""
+        if self._mpv is None:
+            return False
+        sid = self._external_sub_sids.get(int(sub_id))
+        if sid is None:
+            if local_sub is not None:
+                return self._register_external_subtitle(local_sub, select=True) is not None
+            return False
+        reloaded = False
+        try:
+            self._mpv.command("sub-reload", sid)
+            self._mpv.sid = sid
+            reloaded = True
+        except Exception:
+            if local_sub is not None:
+                try:
+                    self._mpv.command("sub-remove", sid)
+                except Exception:
+                    pass
+                self._external_sub_sids.pop(int(sub_id), None)
+                self._external_sub_paths.pop(_norm_path_key(Path(local_sub.file_path)), None)
+                reloaded = self._register_external_subtitle(local_sub, select=True) is not None
+        if reloaded and local_sub is not None:
+            try:
+                self._external_sub_mtimes[int(sub_id)] = Path(local_sub.file_path).stat().st_mtime_ns
+            except OSError:
+                pass
+        return reloaded
 
     def _reset_ab_loop_props(self, player: Any | None = None) -> None:
         target_player = player if player is not None else self._mpv
@@ -497,6 +532,7 @@ class PlayerEngine(QObject):
         self._is_paused = False
         self._external_sub_sids.clear()
         self._external_sub_paths.clear()
+        self._external_sub_mtimes.clear()
         self._load_error = ""
         self._file_loaded_event.clear()
 
@@ -710,6 +746,14 @@ class PlayerEngine(QObject):
 
             sid = self._external_sub_sids.get(sub_id)
             if sid is not None:
+                if local_sub is not None:
+                    try:
+                        cur_mtime = Path(local_sub.file_path).stat().st_mtime_ns
+                        if cur_mtime != self._external_sub_mtimes.get(sub_id):
+                            self.reload_external_subtitle(sub_id, local_sub)
+                            return
+                    except OSError:
+                        pass
                 try:
                     self._mpv.sid = sid
                 except Exception:
@@ -955,6 +999,7 @@ class PlayerEngine(QObject):
         self._applied_mpv_style = None
         self._external_sub_sids.clear()
         self._external_sub_paths.clear()
+        self._external_sub_mtimes.clear()
 
         if self._mpv is not None:
             self._reset_ab_loop_props()
