@@ -25,6 +25,7 @@ SHORTCUTS: list[tuple[str, str, str]] = [
     ("Up / Down", "Громкость на 5% выше или ниже", "Volume 5% up or down"),
     ("[ / ]", "Уменьшить или увеличить скорость", "Decrease or increase speed"),
     ("S", "Переключить дорожку субтитров", "Cycle subtitle track"),
+    ("Z / X", "Сдвиг субтитров на -0.5 с или +0.5 с", "Shift subtitles by -0.5s or +0.5s"),
     ("A", "Переключить аудиодорожку", "Cycle audio track"),
     ("N", "Ночной режим звука (ровная громкость речи)", "Night mode audio (clear dialogue)"),
     ("L", "Петля отрезка A-B (A, B, сброс)", "A-B segment loop (A, B, reset)"),

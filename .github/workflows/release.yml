@@ -127,12 +127,45 @@ jobs:
           name: OfflineVideo-macOS-AppleSilicon
           path: dist/OfflineVideo-macOS-AppleSilicon.dmg
 
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Set up Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Run Android unit tests & assemble Release APK
+        working-directory: android
+        run: gradle testDebugUnitTest assembleRelease --no-daemon --stacktrace
+
+      - name: Stage Android APK
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk dist/OfflineVideo-Android.apk
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: OfflineVideo-Android
+          path: dist/OfflineVideo-Android.apk
+
   publish-release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs:
       - build-windows
       - build-macos-intel
       - build-macos-arm64
+      - build-android
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -150,6 +183,7 @@ jobs:
             release_assets/OfflineVideo-Windows-x64.zip
             release_assets/OfflineVideo-macOS-Intel-x64.dmg
             release_assets/OfflineVideo-macOS-AppleSilicon.dmg
+            release_assets/OfflineVideo-Android.apk
           generate_release_notes: true
           body: |
             ### Downloads
@@ -158,4 +192,4 @@ jobs:
             - **macOS Intel (Core i5 / i7 / i9, e.g. MacBook / MacBook Pro 2017 Retina)**: `OfflineVideo-macOS-Intel-x64.dmg` — open `.dmg` and drag `OfflineVideo.app` to `Applications`.
             - **macOS Apple Silicon (M1 / M2 / M3 / M4)**: `OfflineVideo-macOS-AppleSilicon.dmg` — open `.dmg` and drag `OfflineVideo.app` to `Applications`.
               - *First launch on macOS (unsigned open-source app)*: Right-click `OfflineVideo.app` -> **Open** (or run `xattr -dr com.apple.quarantine /Applications/OfflineVideo.app` once in Terminal).
-              - *If your 2017 Intel Mac runs macOS 12 Monterey or 13 Ventura*: you can also run natively from source in 1 minute (`git clone https://github.com/tex3on/OfflineVideo.git && cd OfflineVideo && ./install.sh && ./OfflineVideo.command`).
+            - **Android 8.0+ (Phones & Tablets)**: `OfflineVideo-Android.apk` — download and install directly on any Android 8.0+ phone or tablet.
