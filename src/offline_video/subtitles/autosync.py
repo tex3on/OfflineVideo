@@ -372,9 +372,9 @@ def estimate_piecewise_sync(
         return SyncResult(False, reason="not enough data")
 
     norm_sig = _normalize_signal(signal)
-    span = max(len(norm_sig) * RES, cues[-1][1] * 1.1)
-    n_eff = int(span / RES) + 1
-    nbins = n_eff + int(max_offset / RES) + 200
+    n_eff = len(norm_sig)
+    span = max(len(norm_sig) * RES, cues[-1][1])
+    nbins = int(span / RES) + int(max_offset / RES) + 200
     audio_bits = _bitset_from_signal(norm_sig, nbins)
     audio_n = _popcount(audio_bits)
     if audio_n == 0:
@@ -433,13 +433,27 @@ def estimate_piecewise_sync(
             cb = n_sig if b_i > n_sig else b_i
             k0_score += sum(norm_sig[ca:cb])
 
-    # Aligned Pearson r and local peak sharpness against ±1.5s..±5.0s flanks
+    # Aligned Pearson r over active audio span + Bartlett lag-5 autocorrelation guard
     aligned_intervals = [
         (s * chosen_speed + k * RES, e * chosen_speed + k * RES)
         for (s, e), k in zip(cues, chosen_ks)
     ]
-    aligned_bits = _bitset(aligned_intervals, 1.0, 0.0, nbins)
-    aligned_r = _pearson(_popcount(audio_bits & aligned_bits), audio_n, _popcount(aligned_bits), n_eff)
+    audio_active_bits = _bitset_from_signal(norm_sig, n_eff)
+    aligned_bits = _bitset(aligned_intervals, 1.0, 0.0, n_eff)
+    aligned_r = _pearson(
+        _popcount(audio_active_bits & aligned_bits),
+        _popcount(audio_active_bits),
+        _popcount(aligned_bits),
+        n_eff,
+    )
+    rho5 = max(
+        0.0,
+        min(
+            0.90,
+            sum(norm_sig[i] * norm_sig[i - 5] for i in range(5, n_eff)) / max(1, n_eff - 5),
+        ),
+    )
+    min_r = 0.12 + 0.40 * max(0.0, rho5 - 0.35)
     _s0, peak_drop = _peak_sharpness(norm_sig, aligned_intervals)
 
     avg_per_bin = chosen_dp / max(1, tot_cue_bins)
@@ -450,11 +464,7 @@ def estimate_piecewise_sync(
     max_abs_off = max(abs(o) for o in offsets)
     note = f"segs={segs} r={aligned_r:.2f} drop={peak_drop:.3f} avg={avg_per_bin:.3f}"
 
-    # Reject wrong-episode / unrelated subtitles:
-    # 1) Real sync has a sharp local peak above ±1.5..5.0s flanks (peak_drop >= 0.015).
-    # 2) Penalized DP average per bin must be clearly positive (>= 0.025).
-    # 3) On crisp synthetic/clean signals, random noise can't beat r >= 0.18 with low segs.
-    if peak_drop < 0.015 or avg_per_bin < 0.015 or aligned_r < 0.18:
+    if peak_drop < 0.015 or avg_per_bin < 0.015 or aligned_r < min_r:
         return SyncResult(False, chosen_speed, median_off, aligned_r, f"low confidence {note}", peak_drop, segs)
     if abs(chosen_speed - 1.0) < 1e-6 and max_abs_off <= 0.25:
         return SyncResult(False, 1.0, 0.0, aligned_r, f"already in sync {note}", peak_drop, segs)

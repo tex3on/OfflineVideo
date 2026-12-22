@@ -7,7 +7,6 @@ import android.media.MediaFormat
 import android.net.Uri
 import java.io.File
 import java.nio.ByteOrder
-import java.util.ArrayDeque
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.exp
@@ -326,22 +325,22 @@ object SubtitleAutoSync {
 
             bwdVal.fill(-1e18)
             if (gapBins > 0) {
-                val dqIdx = ArrayDeque<Int>()
-                val dqKey = ArrayDeque<Double>()
+                val dqIdx = kotlin.collections.ArrayDeque<Int>()
+                val dqKey = kotlin.collections.ArrayDeque<Double>()
                 for (j in w - 1 downTo 0) {
                     val keyV = dpPrev[j] - alpha * j
-                    while (dqKey.isNotEmpty() && dqKey.peekLast() <= keyV) {
-                        dqIdx.pollLast()
-                        dqKey.pollLast()
+                    while (dqKey.isNotEmpty() && dqKey.last() <= keyV) {
+                        dqIdx.removeLast()
+                        dqKey.removeLast()
                     }
                     dqIdx.addLast(j)
                     dqKey.addLast(keyV)
-                    while (dqIdx.peekFirst() > j + gapBins) {
-                        dqIdx.pollFirst()
-                        dqKey.pollFirst()
+                    while (dqIdx.first() > j + gapBins) {
+                        dqIdx.removeFirst()
+                        dqKey.removeFirst()
                     }
-                    bwdIdx[j] = dqIdx.peekFirst()
-                    bwdVal[j] = dqKey.peekFirst() + alpha * j
+                    bwdIdx[j] = dqIdx.first()
+                    bwdVal[j] = dqKey.first() + alpha * j
                 }
             }
 
@@ -444,9 +443,9 @@ object SubtitleAutoSync {
             return SyncResult(false, reason = "not enough data")
         }
         val normSig = normalizeSignal(signal)
-        val span = max(normSig.size * RES, cues.last().endSec * 1.1)
-        val nEff = (span / RES).toInt() + 1
-        val nbins = nEff + (maxOffset / RES).toInt() + 200
+        val nEff = normSig.size
+        val span = max(normSig.size * RES, cues.last().endSec)
+        val nbins = (span / RES).toInt() + (maxOffset / RES).toInt() + 200
 
         val audioBits = BitVec(nbins)
         for (i in 0 until min(normSig.size, nbins)) {
@@ -488,22 +487,31 @@ object SubtitleAutoSync {
         }
 
         val alignedCues = ArrayList<Cue>(cues.size)
-        val alignedBits = BitVec(nbins)
+        val alignedBits = BitVec(nEff)
         for (i in cues.indices) {
             val off = chosenKs[i] * RES
             val a = cues[i].startSec * chosenSpeed + off
             val b = cues[i].endSec * chosenSpeed + off
             alignedCues.add(Cue(a, b))
             val bi0 = (a / RES).roundToInt()
-            val bi1 = ((b) / RES).roundToInt()
+            val bi1 = (b / RES).roundToInt()
             if (bi1 > bi0) alignedBits.setRange(bi0, bi1)
         }
+        val audioActiveBits = BitVec(nEff)
+        for (i in 0 until nEff) {
+            if (normSig[i] > 0.0) audioActiveBits.setBit(i)
+        }
         val alignedR = pearson(
-            audioBits.intersectShiftedCount(alignedBits, 0),
-            audioBits.popCount,
+            audioActiveBits.intersectShiftedCount(alignedBits, 0),
+            audioActiveBits.popCount,
             alignedBits.popCount,
             nEff,
         )
+        var acSum = 0.0
+        for (i in 5 until nEff) acSum += normSig[i] * normSig[i - 5]
+        val rho5 = (acSum / max(1, nEff - 5)).coerceIn(0.0, 0.90)
+        val minR = 0.12 + 0.40 * max(0.0, rho5 - 0.35)
+
         val peakDrop = peakSharpness(normSig, alignedCues)
         val avgPerBin = chosenDp / max(1, totCueBins).toDouble()
         var segs = 1
@@ -516,7 +524,7 @@ object SubtitleAutoSync {
         val maxAbsOff = offsets.maxOf { abs(it) }
         val note = String.format(Locale.US, "segs=%d r=%.2f drop=%.3f avg=%.3f", segs, alignedR, peakDrop, avgPerBin)
 
-        if (peakDrop < 0.015 || avgPerBin < 0.015 || alignedR < 0.18) {
+        if (peakDrop < 0.015 || avgPerBin < 0.015 || alignedR < minR) {
             return SyncResult(false, chosenSpeed, medianOff, alignedR, "low confidence $note", peakDrop, segs)
         }
         if (abs(chosenSpeed - 1.0) < 1e-6 && maxAbsOff <= 0.25) {
