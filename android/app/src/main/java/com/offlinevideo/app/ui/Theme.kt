@@ -1,9 +1,17 @@
 package com.offlinevideo.app.ui
 
-import androidx.compose.animation.core.Spring
+import android.provider.Settings
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -15,12 +23,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -29,8 +39,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,11 +56,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -70,6 +94,42 @@ object KinoColors {
     val StatusSuccess = Color(0xFF4EA874)
     val StatusWarning = Color(0xFFD99B38)
     val StatusError = Color(0xFFDF5F5A)
+}
+
+object KinoMotion {
+    const val MICRO_MS = 120
+    const val SMALL_MS = 200
+    const val EXIT_MS = 140
+    const val MED_MS = 320
+    const val UNDO_DURATION_MS = 6000L
+
+    // humanized-ui-craft Jetpack Compose snappy spring (zeta = 0.75, k = 305)
+    val SnappyFloat = spring<Float>(dampingRatio = 0.75f, stiffness = 305f)
+    val SnappyDp = spring<Dp>(
+        dampingRatio = 0.75f,
+        stiffness = 305f,
+        visibilityThreshold = Dp.VisibilityThreshold,
+    )
+    val SnappyIntOffset = spring<IntOffset>(
+        dampingRatio = 0.75f,
+        stiffness = 305f,
+        visibilityThreshold = IntOffset.VisibilityThreshold,
+    )
+    val PressFloat = spring<Float>(dampingRatio = 0.78f, stiffness = 550f)
+}
+
+@Composable
+fun rememberReducedMotion(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ) == 0f
+        }.getOrDefault(false)
+    }
 }
 
 private val KinoColorScheme = darkColorScheme(
@@ -162,11 +222,12 @@ fun KinoPrimaryButton(
     enabled: Boolean = true,
     leading: (@Composable () -> Unit)? = null,
 ) {
+    val reducedMotion = rememberReducedMotion()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.97f else 1f,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 550f),
+        animationSpec = if (reducedMotion) snap() else KinoMotion.PressFloat,
         label = "btnPress",
     )
     Button(
@@ -187,7 +248,14 @@ fun KinoPrimaryButton(
             leading()
             Box(Modifier.width(6.dp))
         }
-        Text(text = text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            text = text,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -200,11 +268,12 @@ fun KinoSecondaryButton(
     danger: Boolean = false,
     leading: (@Composable () -> Unit)? = null,
 ) {
+    val reducedMotion = rememberReducedMotion()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.97f else 1f,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 550f),
+        animationSpec = if (reducedMotion) snap() else KinoMotion.PressFloat,
         label = "secBtnPress",
     )
     OutlinedButton(
@@ -225,7 +294,14 @@ fun KinoSecondaryButton(
             leading()
             Box(Modifier.width(6.dp))
         }
-        Text(text = text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Text(
+            text = text,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -235,10 +311,11 @@ fun LanguageGlidePill(
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val reducedMotion = rememberReducedMotion()
     val isEn = currentLang == "en"
     val pillOffset by animateDpAsState(
         targetValue = if (isEn) 39.dp else 2.dp,
-        animationSpec = spring(dampingRatio = 0.76f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = if (reducedMotion) snap() else KinoMotion.SnappyDp,
         label = "langGlide",
     )
     Box(
@@ -334,6 +411,154 @@ fun KinoStepper(
                 color = if (value < range.last) KinoColors.TextPrimary else KinoColors.TextMuted,
                 fontWeight = FontWeight.Bold,
             )
+        }
+    }
+}
+
+data class UndoToastBannerData(
+    val token: Long,
+    val message: String,
+    val actionLabel: String,
+)
+
+@Stable
+class UndoToastController(private val scope: CoroutineScope) {
+    private data class PendingEntry(
+        val job: Job,
+        val onCommit: () -> Unit,
+        val onUndo: () -> Unit,
+    )
+
+    private var nextToken = 1L
+    private val pending = LinkedHashMap<Long, PendingEntry>()
+    var activeBanner by mutableStateOf<UndoToastBannerData?>(null)
+        private set
+
+    fun schedule(
+        message: String,
+        actionLabel: String,
+        durationMs: Long = KinoMotion.UNDO_DURATION_MS,
+        onCommit: () -> Unit,
+        onUndo: () -> Unit,
+    ): Long {
+        val token = nextToken++
+        val job = scope.launch {
+            delay(durationMs.coerceAtLeast(600L))
+            commit(token)
+        }
+        pending[token] = PendingEntry(job = job, onCommit = onCommit, onUndo = onUndo)
+        activeBanner = UndoToastBannerData(token = token, message = message, actionLabel = actionLabel)
+        return token
+    }
+
+    fun undo(token: Long): Boolean {
+        val entry = pending.remove(token) ?: return false
+        entry.job.cancel()
+        if (activeBanner?.token == token) {
+            activeBanner = null
+        }
+        entry.onUndo()
+        return true
+    }
+
+    fun commit(token: Long): Boolean {
+        val entry = pending.remove(token) ?: return false
+        entry.job.cancel()
+        if (activeBanner?.token == token) {
+            activeBanner = null
+        }
+        entry.onCommit()
+        return true
+    }
+
+    fun flushAll() {
+        val tokens = pending.keys.toList()
+        for (tok in tokens) {
+            commit(tok)
+        }
+        activeBanner = null
+    }
+}
+
+@Composable
+fun rememberUndoToastController(onDisposedFlush: (() -> Unit)? = null): UndoToastController {
+    val scope = rememberCoroutineScope()
+    val controller = remember(scope) { UndoToastController(scope) }
+    DisposableEffect(controller) {
+        onDispose {
+            controller.flushAll()
+            onDisposedFlush?.invoke()
+        }
+    }
+    return controller
+}
+
+@Composable
+fun KinoUndoToastHost(
+    controller: UndoToastController,
+    modifier: Modifier = Modifier,
+) {
+    val reducedMotion = rememberReducedMotion()
+    val haptic = LocalHapticFeedback.current
+    val banner = controller.activeBanner
+
+    AnimatedVisibility(
+        visible = banner != null,
+        enter = if (reducedMotion) {
+            fadeIn(tween(80))
+        } else {
+            fadeIn(tween(KinoMotion.SMALL_MS)) + slideInVertically(KinoMotion.SnappyIntOffset) { it / 2 }
+        },
+        exit = if (reducedMotion) {
+            fadeOut(tween(60))
+        } else {
+            fadeOut(tween(KinoMotion.EXIT_MS)) + slideOutVertically(tween(KinoMotion.EXIT_MS)) { it / 2 }
+        },
+        modifier = modifier,
+    ) {
+        if (banner != null) {
+            // Outer radius 10.dp with 8.dp padding -> concentric inner button radius 6.dp (>= 10/2)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .widthIn(max = 460.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(KinoColors.BgElevated.copy(alpha = 0.97f))
+                    .border(1.dp, KinoColors.BorderHairline, RoundedCornerShape(10.dp))
+                    .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            ) {
+                Text(
+                    text = banner.message,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = KinoColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Spacer(Modifier.width(12.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(KinoColors.AccentPrimary.copy(alpha = 0.14f))
+                        .border(1.dp, KinoColors.AccentPrimary.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            controller.undo(banner.token)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = banner.actionLabel,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = KinoColors.AccentPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
         }
     }
 }

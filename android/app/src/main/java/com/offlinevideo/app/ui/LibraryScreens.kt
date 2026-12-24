@@ -2,7 +2,7 @@ package com.offlinevideo.app.ui
 
 import android.graphics.BitmapFactory
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,7 +12,10 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -69,7 +72,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.offlinevideo.app.model.MediaCollection
@@ -79,6 +84,83 @@ import com.offlinevideo.app.model.WatchHistoryEntry
 import com.offlinevideo.app.model.WatchedFolder
 import java.io.File
 import java.util.Locale
+
+private val TRAILING_EP_CODE_RE = Regex("^(.*?)(?:\\s+|^)(S\\d{1,2}E\\d{1,3})$", RegexOption.IGNORE_CASE)
+
+fun splitEpisodeTitle(item: VideoItem): Pair<String, String> {
+    val raw = item.displayTitle.trim()
+    val sNum = item.seasonNumber
+    val eNum = item.episodeNumber
+    if (item.mediaType == "series" && sNum != null && eNum != null && sNum > 0 && eNum > 0) {
+        val epCode = String.format(Locale.US, "S%02dE%02d", sNum, eNum)
+        val m = TRAILING_EP_CODE_RE.matchEntire(raw)
+        if (m != null) {
+            val prefix = m.groupValues[1].trim().ifBlank { item.seriesName.trim() }
+            return prefix to epCode
+        }
+        if (raw.equals(epCode, ignoreCase = true)) {
+            return item.seriesName.trim() to epCode
+        }
+        return raw.ifBlank { item.seriesName.trim() } to epCode
+    }
+    val m = TRAILING_EP_CODE_RE.matchEntire(raw)
+    if (m != null && m.groupValues[1].isNotBlank()) {
+        return m.groupValues[1].trim() to m.groupValues[2].uppercase(Locale.US)
+    }
+    return raw to ""
+}
+
+@Composable
+fun EpisodeAwareTitleText(
+    item: VideoItem,
+    fontSize: TextUnit = 14.sp,
+    fontWeight: FontWeight = FontWeight.SemiBold,
+    modifier: Modifier = Modifier,
+) {
+    val (prefix, epCode) = remember(
+        item.displayTitle,
+        item.mediaType,
+        item.seriesName,
+        item.seasonNumber,
+        item.episodeNumber,
+    ) {
+        splitEpisodeTitle(item)
+    }
+    if (epCode.isEmpty() || prefix.isEmpty()) {
+        Text(
+            text = if (epCode.isNotEmpty()) epCode else prefix,
+            fontSize = fontSize,
+            fontWeight = fontWeight,
+            color = KinoColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier,
+        )
+    } else {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = modifier,
+        ) {
+            Text(
+                text = prefix,
+                fontSize = fontSize,
+                fontWeight = fontWeight,
+                color = KinoColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text(
+                text = " $epCode",
+                fontSize = fontSize,
+                fontWeight = fontWeight,
+                color = KinoColors.TextPrimary,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
 
 @Composable
 fun VideoCard(
@@ -90,11 +172,12 @@ fun VideoCard(
     onDismissContinue: ((VideoItem) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val reducedMotion = rememberReducedMotion()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.98f else 1f,
-        animationSpec = spring(dampingRatio = 0.76f, stiffness = 500f),
+        animationSpec = if (reducedMotion) snap() else KinoMotion.PressFloat,
         label = "cardScale",
     )
     val thumbBitmap = remember(item.thumbnailPath) {
@@ -198,13 +281,10 @@ fun VideoCard(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),
         ) {
-            Text(
-                text = item.displayTitle,
+            EpisodeAwareTitleText(
+                item = item,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = KinoColors.TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             IconButton(onClick = { onToggleFavorite(item) }, modifier = Modifier.size(28.dp)) {
@@ -226,7 +306,7 @@ fun VideoCard(
         }
 
         Text(
-            text = buildItemMetaLine(item, lang),
+            text = buildItemMetaLine(item, lang, includeDuration = false),
             fontSize = 12.sp,
             color = KinoColors.TextSecondary,
             maxLines = 1,
@@ -238,17 +318,25 @@ fun VideoCard(
 
 private val Color0D0E10 = androidx.compose.ui.graphics.Color(0xFF0D0E10)
 
-fun buildItemMetaLine(item: VideoItem, lang: String): String {
+fun buildItemMetaLine(
+    item: VideoItem,
+    lang: String,
+    includeDuration: Boolean = true,
+): String {
     val parts = mutableListOf<String>()
     if (item.mediaType == "series" && item.seasonNumber != null && item.episodeNumber != null) {
-        parts += String.format(Locale.US, "S%02dE%02d", item.seasonNumber, item.episodeNumber)
+        parts += if (lang == "en") {
+            "Season ${item.seasonNumber}, Ep ${item.episodeNumber}"
+        } else {
+            "Сезон ${item.seasonNumber}, Серия ${item.episodeNumber}"
+        }
     }
     if (item.playbackPositionSec > 1.0 && !item.isCompleted && item.durationSec > item.playbackPositionSec) {
         val remMin = ((item.durationSec - item.playbackPositionSec) / 60.0).toInt().coerceAtLeast(1)
         parts += if (lang == "en") "${remMin}m left" else "осталось $remMin мин"
     } else if (item.isCompleted) {
         parts += I18n.tr("item.watched", lang)
-    } else if (item.durationSec > 0.0) {
+    } else if (includeDuration && item.durationSec > 0.0) {
         parts += formatDuration(item.durationSec)
     }
     if (item.userRating != null) {
@@ -257,6 +345,7 @@ fun buildItemMetaLine(item: VideoItem, lang: String): String {
     return if (parts.isEmpty()) item.container else parts.joinToString(" | ")
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     continueWatching: List<VideoItem>,
@@ -271,15 +360,32 @@ fun HomeScreen(
     onConnectFolder: () -> Unit,
 ) {
     if (allVideos.isEmpty()) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(32.dp)) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(28.dp)) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxWidth(0.92f),
+            ) {
                 SuspendedFrameLogo(size = 54.dp, monoColor = KinoColors.TextMuted)
                 Spacer(Modifier.height(14.dp))
-                Text(I18n.tr("home.empty_title", lang), fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = KinoColors.TextPrimary)
+                Text(
+                    text = I18n.tr("home.empty_title", lang),
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = KinoColors.TextPrimary,
+                    textAlign = TextAlign.Center,
+                )
                 Spacer(Modifier.height(6.dp))
-                Text(I18n.tr("home.empty_sub", lang), fontSize = 13.sp, color = KinoColors.TextSecondary)
+                Text(
+                    text = I18n.tr("home.empty_sub", lang),
+                    fontSize = 13.sp,
+                    color = KinoColors.TextSecondary,
+                    textAlign = TextAlign.Center,
+                )
                 Spacer(Modifier.height(18.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     KinoPrimaryButton(
                         text = I18n.tr("btn.add_files", lang),
                         onClick = onAddFiles,
@@ -296,51 +402,56 @@ fun HomeScreen(
         return
     }
 
-    LazyColumn(
-        contentPadding = PaddingValues(18.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        if (continueWatching.isNotEmpty()) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val availGridWidth = (maxWidth - 36.dp).coerceAtLeast(180.dp)
+        val minCardWidth = if (isTablet) 232.dp else 168.dp
+        val cols = ((availGridWidth + 12.dp) / (minCardWidth + 12.dp)).toInt().coerceIn(1, 6)
+
+        LazyColumn(
+            contentPadding = PaddingValues(18.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            if (continueWatching.isNotEmpty()) {
+                item {
+                    Text(I18n.tr("home.continue", lang), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = KinoColors.TextPrimary)
+                    Spacer(Modifier.height(10.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(continueWatching, key = { "cont_${it.id}" }) { vid ->
+                            VideoCard(
+                                item = vid,
+                                lang = lang,
+                                onPlay = onPlay,
+                                onInfo = onInfo,
+                                onToggleFavorite = onToggleFavorite,
+                                onDismissContinue = onDismissContinue,
+                                modifier = Modifier.width(if (isTablet) 268.dp else 236.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
             item {
-                Text(I18n.tr("home.continue", lang), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = KinoColors.TextPrimary)
-                Spacer(Modifier.height(10.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(continueWatching, key = { "cont_${it.id}" }) { vid ->
+                Text(I18n.tr("home.recent", lang), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = KinoColors.TextPrimary)
+            }
+
+            val rows = allVideos.take(24).chunked(cols)
+            items(rows) { rowItems ->
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    for (vid in rowItems) {
                         VideoCard(
                             item = vid,
                             lang = lang,
                             onPlay = onPlay,
                             onInfo = onInfo,
                             onToggleFavorite = onToggleFavorite,
-                            onDismissContinue = onDismissContinue,
-                            modifier = Modifier.width(if (isTablet) 268.dp else 236.dp),
+                            modifier = Modifier.weight(1f),
                         )
                     }
-                }
-            }
-        }
-
-        item {
-            Text(I18n.tr("home.recent", lang), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = KinoColors.TextPrimary)
-        }
-
-        val cols = if (isTablet) 3 else 2
-        val rows = allVideos.take(24).chunked(cols)
-        items(rows) { rowItems ->
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                for (vid in rowItems) {
-                    VideoCard(
-                        item = vid,
-                        lang = lang,
-                        onPlay = onPlay,
-                        onInfo = onInfo,
-                        onToggleFavorite = onToggleFavorite,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                repeat(cols - rowItems.size) {
-                    Spacer(Modifier.weight(1f))
+                    repeat(cols - rowItems.size) {
+                        Spacer(Modifier.weight(1f))
+                    }
                 }
             }
         }
@@ -404,7 +515,7 @@ fun SavedFilesScreen(
                 Icon(
                     imageVector = if (gridMode) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
                     contentDescription = null,
-                    tint = KinoColors.AccentPrimary,
+                    tint = KinoColors.TextPrimary,
                 )
             }
         }
@@ -419,10 +530,16 @@ fun SavedFilesScreen(
                 FilterChip(
                     selected = selected,
                     onClick = { onFilterChange(fKey) },
-                    label = { Text(I18n.tr("filter.$fKey", lang), fontSize = 12.sp) },
+                    label = {
+                        Text(
+                            text = I18n.tr("filter.$fKey", lang),
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = KinoColors.BgElevatedHover,
-                        selectedLabelColor = KinoColors.AccentPrimary,
+                        selectedLabelColor = KinoColors.TextPrimary,
                         containerColor = KinoColors.BgSurface,
                         labelColor = KinoColors.TextSecondary,
                     ),
@@ -453,6 +570,7 @@ fun SavedFilesScreen(
                         onPlay = onPlay,
                         onInfo = onInfo,
                         onToggleFavorite = onToggleFavorite,
+                        modifier = Modifier.animateItem(),
                     )
                 }
             }
@@ -462,6 +580,7 @@ fun SavedFilesScreen(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
+                            .animateItem()
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(7.dp))
                             .background(KinoColors.BgSurface)
@@ -469,11 +588,20 @@ fun SavedFilesScreen(
                             .clickable { onPlay(vid) }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                     ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = KinoColors.AccentPrimary)
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = KinoColors.TextSecondary)
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(vid.displayTitle, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = KinoColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(buildItemMetaLine(vid, lang), fontSize = 12.sp, color = KinoColors.TextSecondary)
+                            EpisodeAwareTitleText(item = vid, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text(buildItemMetaLine(vid, lang, includeDuration = false), fontSize = 12.sp, color = KinoColors.TextSecondary)
+                        }
+                        if (vid.durationSec > 0.0) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = formatDuration(vid.durationSec),
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = KinoColors.TextSecondary,
+                            )
                         }
                         IconButton(onClick = { onToggleFavorite(vid) }) {
                             Icon(
@@ -551,6 +679,7 @@ fun QueueCollectionsScreen(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
+                        .animateItem()
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(7.dp))
                         .background(KinoColors.BgSurface)
@@ -558,9 +687,24 @@ fun QueueCollectionsScreen(
                         .clickable { onPlay(vid) }
                         .padding(12.dp),
                 ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = KinoColors.AccentPrimary)
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = KinoColors.TextSecondary)
                     Spacer(Modifier.width(10.dp))
-                    Text(vid.displayTitle, color = KinoColors.TextPrimary, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    EpisodeAwareTitleText(
+                        item = vid,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (vid.durationSec > 0.0) {
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = formatDuration(vid.durationSec),
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = KinoColors.TextSecondary,
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
                     KinoSecondaryButton(text = I18n.tr("btn.info", lang), onClick = { onInfo(vid) })
                 }
             }
@@ -603,9 +747,9 @@ fun QueueCollectionsScreen(
                             .clickable { onPlay(v) }
                             .padding(vertical = 4.dp),
                     ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = KinoColors.AccentPrimary, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = KinoColors.TextSecondary, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text(v.displayTitle, fontSize = 13.sp, color = KinoColors.TextPrimary, modifier = Modifier.weight(1f))
+                        EpisodeAwareTitleText(item = v, fontSize = 13.sp, fontWeight = FontWeight.Normal, modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -650,6 +794,7 @@ fun ProfileHistoryScreen(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
+                        .animateItem()
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(7.dp))
                         .background(KinoColors.BgSurface)
@@ -657,9 +802,10 @@ fun ProfileHistoryScreen(
                         .clickable { onOpenVideoId(h.videoId) }
                         .padding(12.dp),
                 ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = KinoColors.AccentPrimary)
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = KinoColors.TextSecondary)
                     Spacer(Modifier.width(10.dp))
-                    Text(h.videoTitle, fontSize = 14.sp, color = KinoColors.TextPrimary, modifier = Modifier.weight(1f))
+                    Text(h.videoTitle, fontSize = 14.sp, color = KinoColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(10.dp))
                     Text(formatDuration(h.positionSec), fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = KinoColors.TextSecondary)
                 }
             }
@@ -676,7 +822,7 @@ private fun StatCard(label: String, value: String, modifier: Modifier = Modifier
             .border(1.dp, KinoColors.BorderHairline, RoundedCornerShape(8.dp))
             .padding(14.dp),
     ) {
-        Text(value, fontSize = 22.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = KinoColors.AccentPrimary)
+        Text(value, fontSize = 22.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = KinoColors.TextPrimary)
         Spacer(Modifier.height(4.dp))
         Text(label, fontSize = 12.sp, color = KinoColors.TextSecondary)
     }

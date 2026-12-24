@@ -138,6 +138,7 @@ fun PlayerScreen(
     repo: LibraryRepository,
     lang: String,
     isTablet: Boolean,
+    undoController: UndoToastController? = null,
     onExit: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -760,6 +761,7 @@ fun PlayerScreen(
                         lang = lang,
                         isTablet = isTablet,
                         compactSheet = true,
+                        undoController = undoController,
                         onBack = { activeSheet = "" },
                         onPlay = { _, jumpPos ->
                             if (jumpPos != null) exoPlayer.seekTo((jumpPos * 1000.0).toLong())
@@ -772,11 +774,20 @@ fun PlayerScreen(
                         onSubtitlesUpdated = {
                             video = repo.getVideo(currentVideoId)
                             localSubs = repo.listLocalSubtitles(currentVideoId)
+                            bookmarks = repo.listBookmarks(currentVideoId)
                             style = repo.getSubtitleStyle()
                             subReloadNonce++
                         },
                         onShowMessage = { showToast(it) },
                     )
+                    if (undoController != null) {
+                        KinoUndoToastHost(
+                            controller = undoController,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(18.dp))

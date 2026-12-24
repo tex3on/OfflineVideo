@@ -24,6 +24,12 @@ object I18n {
         "btn.cancel" to ("Отмена" to "Cancel"),
         "btn.back" to ("Назад" to "Back"),
 
+        "toast.undo" to ("Отменить" to "Undo"),
+        "toast.video_deleted" to ("Видео удалено из библиотеки" to "Removed from library"),
+        "toast.sub_deleted" to ("Субтитры удалены" to "Subtitle removed"),
+        "toast.bookmark_deleted" to ("Закладка удалена" to "Bookmark removed"),
+        "toast.queue_cleared" to ("Очередь очищена" to "Watch queue cleared"),
+
         "home.continue" to ("Продолжить просмотр" to "Continue Watching"),
         "home.recent" to ("Недавно добавленные" to "Recently Added"),
         "home.empty_title" to ("Библиотека пока пуста" to "Your offline library is empty"),

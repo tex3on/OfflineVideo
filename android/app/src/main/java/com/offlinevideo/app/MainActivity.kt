@@ -9,6 +9,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -69,14 +72,18 @@ import com.offlinevideo.app.ui.HomeScreen
 import com.offlinevideo.app.ui.I18n
 import com.offlinevideo.app.ui.InfoScreen
 import com.offlinevideo.app.ui.KinoColors
+import com.offlinevideo.app.ui.KinoMotion
 import com.offlinevideo.app.ui.KinoPrimaryButton
 import com.offlinevideo.app.ui.KinoSlateTheme
+import com.offlinevideo.app.ui.KinoUndoToastHost
 import com.offlinevideo.app.ui.LanguageGlidePill
 import com.offlinevideo.app.ui.PlayerScreen
 import com.offlinevideo.app.ui.ProfileHistoryScreen
 import com.offlinevideo.app.ui.QueueCollectionsScreen
 import com.offlinevideo.app.ui.SavedFilesScreen
 import com.offlinevideo.app.ui.SuspendedFrameLogo
+import com.offlinevideo.app.ui.rememberReducedMotion
+import com.offlinevideo.app.ui.rememberUndoToastController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -101,6 +108,13 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onDestroy() {
+        if (isFinishing && ::repo.isInitialized) {
+            repo.flushPendingDeletions()
+        }
+        super.onDestroy()
+    }
 }
 
 private data class NavSection(val key: String, val i18nKey: String, val icon: ImageVector)
@@ -121,6 +135,8 @@ private fun OfflineVideoAdaptiveApp(
     var sortBy by remember { mutableStateOf("recent") }
     var gridMode by remember { mutableStateOf(true) }
     var refreshTick by remember { mutableIntStateOf(0) }
+    val reducedMotion = rememberReducedMotion()
+    val undoController = rememberUndoToastController { repo.flushPendingDeletions() }
 
     fun bumpRefresh() {
         refreshTick++
@@ -186,17 +202,26 @@ private fun OfflineVideoAdaptiveApp(
 
         val activePlayer = playingState
         if (activePlayer != null) {
-            PlayerScreen(
-                initialVideoId = activePlayer.first,
-                startPosOverrideSec = activePlayer.second,
-                repo = repo,
-                lang = lang,
-                isTablet = isTablet,
-                onExit = {
-                    playingState = null
-                    bumpRefresh()
-                },
-            )
+            Box(modifier = Modifier.fillMaxSize()) {
+                PlayerScreen(
+                    initialVideoId = activePlayer.first,
+                    startPosOverrideSec = activePlayer.second,
+                    repo = repo,
+                    lang = lang,
+                    isTablet = isTablet,
+                    undoController = undoController,
+                    onExit = {
+                        playingState = null
+                        bumpRefresh()
+                    },
+                )
+                KinoUndoToastHost(
+                    controller = undoController,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 16.dp, vertical = 78.dp),
+                )
+            }
             return@BoxWithConstraints
         }
 
@@ -227,12 +252,17 @@ private fun OfflineVideoAdaptiveApp(
             AnimatedContent(
                 targetState = targetState,
                 transitionSpec = {
-                    if (targetState.startsWith("info_")) {
-                        (fadeIn() + slideInHorizontally { it / 10 }) togetherWith fadeOut()
+                    if (reducedMotion) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else if (targetState.startsWith("info_")) {
+                        (fadeIn(tween(KinoMotion.SMALL_MS)) + slideInHorizontally(KinoMotion.SnappyIntOffset) { it / 12 }) togetherWith
+                            fadeOut(tween(KinoMotion.EXIT_MS))
                     } else if (initialState.startsWith("info_")) {
-                        (fadeIn() + slideInHorizontally { -it / 10 }) togetherWith slideOutHorizontally { it / 10 } + fadeOut()
+                        (fadeIn(tween(KinoMotion.SMALL_MS)) + slideInHorizontally(KinoMotion.SnappyIntOffset) { -it / 14 }) togetherWith
+                            (slideOutHorizontally(tween(KinoMotion.EXIT_MS)) { it / 12 } + fadeOut(tween(KinoMotion.EXIT_MS)))
                     } else {
-                        fadeIn() togetherWith fadeOut()
+                        // Frequency rule: top-level section switching is high-frequency -> instant
+                        EnterTransition.None togetherWith ExitTransition.None
                     }
                 },
                 label = "mainBodyTransition",
@@ -245,6 +275,7 @@ private fun OfflineVideoAdaptiveApp(
                         repo = repo,
                         lang = lang,
                         isTablet = isTablet,
+                        undoController = undoController,
                         onBack = {
                             infoVideoId = null
                             bumpRefresh()
@@ -293,7 +324,21 @@ private fun OfflineVideoAdaptiveApp(
                             lang = lang,
                             onPlay = { playingState = it.id to null },
                             onInfo = { infoVideoId = it.id },
-                            onClearQueue = { repo.clearQueue(); bumpRefresh() },
+                            onClearQueue = {
+                                val clearedIds = repo.stageClearQueue()
+                                if (clearedIds.isNotEmpty()) {
+                                    bumpRefresh()
+                                    undoController.schedule(
+                                        message = I18n.tr("toast.queue_cleared", lang),
+                                        actionLabel = I18n.tr("toast.undo", lang),
+                                        onCommit = { repo.commitClearQueue(clearedIds) },
+                                        onUndo = {
+                                            repo.undoClearQueue(clearedIds)
+                                            bumpRefresh()
+                                        },
+                                    )
+                                }
+                            },
                             onCreateCollection = { repo.createCollection(it); bumpRefresh() },
                             onDeleteCollection = { repo.deleteCollection(it); bumpRefresh() },
                         )
@@ -416,6 +461,12 @@ private fun OfflineVideoAdaptiveApp(
                 VerticalDivider(color = KinoColors.BorderHairline)
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     RenderBody()
+                    KinoUndoToastHost(
+                        controller = undoController,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(horizontal = 20.dp, vertical = 20.dp),
+                    )
                 }
             }
         } else {
@@ -450,6 +501,12 @@ private fun OfflineVideoAdaptiveApp(
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     RenderBody()
+                    KinoUndoToastHost(
+                        controller = undoController,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 16.dp, vertical = 16.dp),
+                    )
                 }
 
                 if (infoVideoId == null) {

@@ -88,6 +88,7 @@ fun InfoScreen(
     lang: String,
     isTablet: Boolean,
     compactSheet: Boolean = false,
+    undoController: UndoToastController? = null,
     onBack: () -> Unit,
     onPlay: (Long, Double?) -> Unit,
     onDeleted: () -> Unit,
@@ -191,13 +192,10 @@ fun InfoScreen(
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = I18n.tr("btn.back", lang), tint = KinoColors.TextPrimary)
             }
-            Text(
-                text = current.displayTitle,
+            EpisodeAwareTitleText(
+                item = current,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = KinoColors.TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
             )
             if (!compactSheet) {
@@ -214,6 +212,74 @@ fun InfoScreen(
             }
         }
         HorizontalDivider(color = KinoColors.BorderHairline)
+
+    fun handleDeleteVideo() {
+        val vid = current.id
+        if (undoController != null) {
+            repo.stageDeleteVideo(vid)
+            onDeleted()
+            undoController.schedule(
+                message = I18n.tr("toast.video_deleted", lang),
+                actionLabel = I18n.tr("toast.undo", lang),
+                onCommit = { repo.commitDeleteVideo(vid) },
+                onUndo = {
+                    repo.undoDeleteVideo(vid)
+                    onSubtitlesUpdated(vid)
+                },
+            )
+        } else {
+            repo.deleteVideo(vid)
+            onDeleted()
+        }
+    }
+
+    fun handleRemoveSub(sub: LocalSubtitle) {
+        val vid = current.id
+        if (undoController != null) {
+            val staged = repo.stageRemoveLocalSubtitle(sub.id)
+            reloadState()
+            onSubtitlesUpdated(vid)
+            undoController.schedule(
+                message = I18n.tr("toast.sub_deleted", lang),
+                actionLabel = I18n.tr("toast.undo", lang),
+                onCommit = { repo.commitRemoveLocalSubtitle(sub.id) },
+                onUndo = {
+                    repo.undoRemoveLocalSubtitle(
+                        subtitleId = sub.id,
+                        videoId = staged?.first ?: vid,
+                        restoreActive = staged?.second == true,
+                    )
+                    reloadState()
+                    onSubtitlesUpdated(vid)
+                },
+            )
+        } else {
+            repo.removeLocalSubtitle(sub.id)
+            reloadState()
+            onSubtitlesUpdated(vid)
+        }
+    }
+
+    fun handleDeleteBookmark(bm: BookmarkItem) {
+        val vid = current.id
+        if (undoController != null) {
+            repo.stageDeleteBookmark(bm.id)
+            reloadState()
+            undoController.schedule(
+                message = I18n.tr("toast.bookmark_deleted", lang),
+                actionLabel = I18n.tr("toast.undo", lang),
+                onCommit = { repo.commitDeleteBookmark(bm.id) },
+                onUndo = {
+                    repo.undoDeleteBookmark(bm.id)
+                    reloadState()
+                    onSubtitlesUpdated(vid)
+                },
+            )
+        } else {
+            repo.deleteBookmark(bm.id)
+            reloadState()
+        }
+    }
 
         val scrollState = rememberScrollState()
         if (isTablet && !compactSheet) {
@@ -272,10 +338,7 @@ fun InfoScreen(
                             repo.updatePlaybackState(current.id, positionSec = 0.0, isCompleted = true)
                             reloadState()
                         },
-                        onDelete = {
-                            repo.deleteVideo(current.id)
-                            onDeleted()
-                        },
+                        onDelete = { handleDeleteVideo() },
                     )
                 }
                 Column(modifier = Modifier.weight(0.58f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -320,11 +383,7 @@ fun InfoScreen(
                                 }
                             }
                         },
-                        onRemoveSub = { sub ->
-                            repo.removeLocalSubtitle(sub.id)
-                            reloadState()
-                            onSubtitlesUpdated(current.id)
-                        },
+                        onRemoveSub = { sub -> handleRemoveSub(sub) },
                         onSearchTitleChange = { searchTitle = it },
                         onTargetTypeChange = { targetType = it },
                         onTargetSeasonChange = { targetSeason = it },
@@ -478,10 +537,7 @@ fun InfoScreen(
                             }
                         },
                         onJumpBookmark = { bm -> onPlay(current.id, bm.positionSec) },
-                        onDeleteBookmark = { bm ->
-                            repo.deleteBookmark(bm.id)
-                            reloadState()
-                        },
+                        onDeleteBookmark = { bm -> handleDeleteBookmark(bm) },
                     )
                 }
             }
@@ -531,11 +587,7 @@ fun InfoScreen(
                             }
                         }
                     },
-                    onRemoveSub = { sub ->
-                        repo.removeLocalSubtitle(sub.id)
-                        reloadState()
-                        onSubtitlesUpdated(current.id)
-                    },
+                    onRemoveSub = { sub -> handleRemoveSub(sub) },
                     onSearchTitleChange = { searchTitle = it },
                     onTargetTypeChange = { targetType = it },
                     onTargetSeasonChange = { targetSeason = it },
@@ -688,10 +740,7 @@ fun InfoScreen(
                         }
                     },
                     onJumpBookmark = { bm -> onPlay(current.id, bm.positionSec) },
-                    onDeleteBookmark = { bm ->
-                        repo.deleteBookmark(bm.id)
-                        reloadState()
-                    },
+                    onDeleteBookmark = { bm -> handleDeleteBookmark(bm) },
                 )
 
                 if (!compactSheet) {
@@ -746,10 +795,7 @@ fun InfoScreen(
                             repo.updatePlaybackState(current.id, positionSec = 0.0, isCompleted = true)
                             reloadState()
                         },
-                        onDelete = {
-                            repo.deleteVideo(current.id)
-                            onDeleted()
-                        },
+                        onDelete = { handleDeleteVideo() },
                     )
                 }
             }

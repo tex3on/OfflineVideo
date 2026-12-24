@@ -4,8 +4,19 @@ import com.offlinevideo.app.core.FilenameParser
 import com.offlinevideo.app.model.VideoItem
 import com.offlinevideo.app.subtitles.SubtitleAutoSync
 import com.offlinevideo.app.subtitles.SubtitleStorage
+import com.offlinevideo.app.ui.KinoMotion
+import com.offlinevideo.app.ui.UndoToastController
+import com.offlinevideo.app.ui.buildItemMetaLine
+import com.offlinevideo.app.ui.formatDuration
+import com.offlinevideo.app.ui.splitEpisodeTitle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -145,6 +156,94 @@ class OfflineVideoAndroidTest {
             assertEquals(setOf(10L, 11L), dist.map { it.videoId }.toSet())
         } finally {
             tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun episodeTitleSplitPreservesCodeAndDeduplicatesDuration() {
+        val longEn = VideoItem(
+            id = 1L,
+            uriString = "content://v/1",
+            fileName = "The Chronicles of the Midnight Lighthouse Observatory 1-4.mp4",
+            displayTitle = "The Chronicles of the Midnight Lighthouse Observatory S01E04",
+            mediaType = "series",
+            seriesName = "The Chronicles of the Midnight Lighthouse Observatory",
+            seasonNumber = 1,
+            episodeNumber = 4,
+            durationSec = 3045.0,
+        )
+        val (enPrefix, enCode) = splitEpisodeTitle(longEn)
+        assertEquals("The Chronicles of the Midnight Lighthouse Observatory", enPrefix)
+        assertEquals("S01E04", enCode)
+
+        val metaNoDur = buildItemMetaLine(longEn, lang = "en", includeDuration = false)
+        assertFalse(metaNoDur.contains(formatDuration(longEn.durationSec)))
+        assertTrue(metaNoDur.contains("Season 1, Ep 4"))
+
+        val longRu = VideoItem(
+            id = 2L,
+            uriString = "content://v/2",
+            fileName = "Хроники полуночной обсерватории на северном маяке 2-12.mp4",
+            displayTitle = "Хроники полуночной обсерватории на северном маяке",
+            mediaType = "series",
+            seriesName = "Хроники полуночной обсерватории на северном маяке",
+            seasonNumber = 2,
+            episodeNumber = 12,
+            durationSec = 2800.0,
+        )
+        val (ruPrefix, ruCode) = splitEpisodeTitle(longRu)
+        assertEquals("Хроники полуночной обсерватории на северном маяке", ruPrefix)
+        assertEquals("S02E12", ruCode)
+
+        val movie = VideoItem(
+            id = 3L,
+            uriString = "content://v/3",
+            fileName = "Dune.mp4",
+            displayTitle = "Dune Part Two",
+            mediaType = "movie",
+            durationSec = 5460.0,
+        )
+        val (movPrefix, movCode) = splitEpisodeTitle(movie)
+        assertEquals("Dune Part Two", movPrefix)
+        assertEquals("", movCode)
+    }
+
+    @Test
+    fun undoToastControllerDefersFileDeletionFor6SecondsAndRestoresOnUndo() {
+        assertEquals(6000L, KinoMotion.UNDO_DURATION_MS)
+        val tmpSub = Files.createTempFile("ov_undo_sub", ".srt").toFile()
+        tmpSub.writeText("1\n00:00:01,000 --> 00:00:02,000\nHello\n", Charsets.UTF_8)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val controller = UndoToastController(scope)
+            var undone = false
+
+            val tok1 = controller.schedule(
+                message = "Subtitle removed",
+                actionLabel = "Undo",
+                onCommit = { tmpSub.delete() },
+                onUndo = { undone = true },
+            )
+            assertNotNull(controller.activeBanner)
+            assertTrue("File must still exist during 6s Undo window", tmpSub.exists())
+
+            assertTrue(controller.undo(tok1))
+            assertTrue(undone)
+            assertNull(controller.activeBanner)
+            assertTrue("File must remain intact after Undo", tmpSub.exists())
+
+            val tok2 = controller.schedule(
+                message = "Subtitle removed",
+                actionLabel = "Undo",
+                onCommit = { tmpSub.delete() },
+                onUndo = {},
+            )
+            assertTrue(tmpSub.exists())
+            assertTrue(controller.commit(tok2))
+            assertFalse("File must be deleted once 6s Undo window commits", tmpSub.exists())
+        } finally {
+            scope.cancel()
+            tmpSub.delete()
         }
     }
 }

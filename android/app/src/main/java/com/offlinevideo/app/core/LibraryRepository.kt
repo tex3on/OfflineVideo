@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Collections
 import java.util.Locale
 
 class LibraryRepository(context: Context) {
@@ -36,6 +37,11 @@ class LibraryRepository(context: Context) {
 
     val subtitlesDir: File = File(appContext.filesDir, "subtitles").apply { mkdirs() }
     val thumbnailsDir: File = File(appContext.filesDir, "thumbnails").apply { mkdirs() }
+
+    private val pendingDeletedVideos: MutableSet<Long> = Collections.synchronizedSet(HashSet())
+    private val pendingDeletedSubtitles: MutableSet<Long> = Collections.synchronizedSet(HashSet())
+    private val pendingDeletedBookmarks: MutableSet<Long> = Collections.synchronizedSet(HashSet())
+    private val pendingClearedQueueIds: MutableSet<Long> = Collections.synchronizedSet(HashSet())
 
     // ------------------------------------------------------------------
     // Video Library Import & Queries
@@ -176,7 +182,12 @@ class LibraryRepository(context: Context) {
     ): List<VideoItem> {
         val all = mutableListOf<VideoItem>()
         dbHelper.readableDatabase.rawQuery("SELECT * FROM videos", null).use { c ->
-            while (c.moveToNext()) all.add(rowToVideo(c))
+            while (c.moveToNext()) {
+                val item = rowToVideo(c)
+                if (item.id !in pendingDeletedVideos) {
+                    all.add(item)
+                }
+            }
         }
         val q = searchQuery.trim().lowercase(Locale.ROOT)
         val filtered = all.filter { v ->
@@ -222,6 +233,7 @@ class LibraryRepository(context: Context) {
     }
 
     fun getVideo(videoId: Long): VideoItem? {
+        if (videoId in pendingDeletedVideos) return null
         dbHelper.readableDatabase.rawQuery(
             "SELECT * FROM videos WHERE id = ?",
             arrayOf(videoId.toString()),
@@ -302,13 +314,44 @@ class LibraryRepository(context: Context) {
         dbHelper.writableDatabase.update("videos", cv, "id = ?", arrayOf(videoId.toString()))
     }
 
-    fun deleteVideo(videoId: Long) {
-        for (sub in listLocalSubtitles(videoId)) {
-            runCatching { File(sub.filePath).delete() }
-            runCatching { File(sub.filePath + ".orig").delete() }
+    fun stageDeleteVideo(videoId: Long) {
+        pendingDeletedVideos.add(videoId)
+    }
+
+    fun undoDeleteVideo(videoId: Long) {
+        pendingDeletedVideos.remove(videoId)
+    }
+
+    fun commitDeleteVideo(videoId: Long) {
+        if (pendingDeletedVideos.remove(videoId)) {
+            deleteVideo(videoId)
         }
-        getVideo(videoId)?.thumbnailPath?.takeIf { it.isNotEmpty() }?.let {
-            runCatching { File(it).delete() }
+    }
+
+    fun deleteVideo(videoId: Long) {
+        pendingDeletedVideos.remove(videoId)
+        val subPaths = mutableListOf<Pair<Long, String>>()
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT id, file_path FROM local_subtitles WHERE video_id = ?",
+            arrayOf(videoId.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                subPaths.add(c.getLong(0) to c.getString(1))
+            }
+        }
+        val thumbPath = dbHelper.readableDatabase.rawQuery(
+            "SELECT thumbnail_path FROM videos WHERE id = ?",
+            arrayOf(videoId.toString()),
+        ).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else ""
+        }
+        for ((sid, sp) in subPaths) {
+            pendingDeletedSubtitles.remove(sid)
+            runCatching { File(sp).delete() }
+            runCatching { File("$sp.orig").delete() }
+        }
+        if (thumbPath.isNotEmpty()) {
+            runCatching { File(thumbPath).delete() }
         }
         dbHelper.writableDatabase.delete("videos", "id = ?", arrayOf(videoId.toString()))
     }
@@ -340,9 +383,11 @@ class LibraryRepository(context: Context) {
             arrayOf(videoId.toString()),
         ).use { c ->
             while (c.moveToNext()) {
+                val sid = c.getLong(0)
+                if (sid in pendingDeletedSubtitles) continue
                 out.add(
                     LocalSubtitle(
-                        id = c.getLong(0),
+                        id = sid,
                         videoId = c.getLong(1),
                         languageCode = c.getString(2),
                         languageLabel = c.getString(3),
@@ -434,7 +479,39 @@ class LibraryRepository(context: Context) {
         return res
     }
 
+    fun stageRemoveLocalSubtitle(subtitleId: Long): Pair<Long, Boolean>? {
+        val vid = dbHelper.readableDatabase.rawQuery(
+            "SELECT video_id FROM local_subtitles WHERE id = ?",
+            arrayOf(subtitleId.toString()),
+        ).use { c ->
+            if (c.moveToFirst()) c.getLong(0) else null
+        } ?: return null
+        val wasActive = getVideo(vid)?.selectedSubtitleKey == "ext:$subtitleId"
+        pendingDeletedSubtitles.add(subtitleId)
+        if (wasActive) {
+            updatePlaybackState(vid, selectedSubtitleKey = "")
+        }
+        return vid to wasActive
+    }
+
+    fun undoRemoveLocalSubtitle(subtitleId: Long, videoId: Long, restoreActive: Boolean) {
+        pendingDeletedSubtitles.remove(subtitleId)
+        if (restoreActive) {
+            val cur = getVideo(videoId)
+            if (cur != null && cur.selectedSubtitleKey.isBlank()) {
+                updatePlaybackState(videoId, selectedSubtitleKey = "ext:$subtitleId")
+            }
+        }
+    }
+
+    fun commitRemoveLocalSubtitle(subtitleId: Long) {
+        if (pendingDeletedSubtitles.remove(subtitleId)) {
+            removeLocalSubtitle(subtitleId)
+        }
+    }
+
     fun removeLocalSubtitle(subtitleId: Long) {
+        pendingDeletedSubtitles.remove(subtitleId)
         val path = dbHelper.readableDatabase.rawQuery(
             "SELECT file_path, video_id FROM local_subtitles WHERE id = ?",
             arrayOf(subtitleId.toString()),
@@ -457,6 +534,7 @@ class LibraryRepository(context: Context) {
     // ------------------------------------------------------------------
 
     fun listBookmarks(videoId: Long): List<BookmarkItem> {
+        if (videoId in pendingDeletedVideos) return emptyList()
         val out = mutableListOf<BookmarkItem>()
         dbHelper.readableDatabase.rawQuery(
             "SELECT id, video_id, position_sec, label, created_at_ms FROM video_bookmarks " +
@@ -464,7 +542,9 @@ class LibraryRepository(context: Context) {
             arrayOf(videoId.toString()),
         ).use { c ->
             while (c.moveToNext()) {
-                out.add(BookmarkItem(c.getLong(0), c.getLong(1), c.getDouble(2), c.getString(3), c.getLong(4)))
+                val bid = c.getLong(0)
+                if (bid in pendingDeletedBookmarks) continue
+                out.add(BookmarkItem(bid, c.getLong(1), c.getDouble(2), c.getString(3), c.getLong(4)))
             }
         }
         return out
@@ -482,7 +562,22 @@ class LibraryRepository(context: Context) {
         return BookmarkItem(id, videoId, positionSec, label.trim(), now)
     }
 
+    fun stageDeleteBookmark(bookmarkId: Long) {
+        pendingDeletedBookmarks.add(bookmarkId)
+    }
+
+    fun undoDeleteBookmark(bookmarkId: Long) {
+        pendingDeletedBookmarks.remove(bookmarkId)
+    }
+
+    fun commitDeleteBookmark(bookmarkId: Long) {
+        if (pendingDeletedBookmarks.remove(bookmarkId)) {
+            deleteBookmark(bookmarkId)
+        }
+    }
+
     fun deleteBookmark(bookmarkId: Long) {
+        pendingDeletedBookmarks.remove(bookmarkId)
         dbHelper.writableDatabase.delete("video_bookmarks", "id = ?", arrayOf(bookmarkId.toString()))
     }
 
@@ -490,10 +585,15 @@ class LibraryRepository(context: Context) {
         val ids = mutableListOf<Long>()
         dbHelper.readableDatabase.rawQuery("SELECT video_id FROM watch_queue ORDER BY sort_order ASC, added_at_ms ASC", null)
             .use { c -> while (c.moveToNext()) ids.add(c.getLong(0)) }
-        return ids.mapNotNull { getVideo(it) }
+        return ids
+            .filter { it !in pendingClearedQueueIds && it !in pendingDeletedVideos }
+            .mapNotNull { getVideo(it) }
     }
 
     fun toggleQueue(videoId: Long): Boolean {
+        if (pendingClearedQueueIds.remove(videoId)) {
+            return true
+        }
         val exists = dbHelper.readableDatabase.rawQuery(
             "SELECT 1 FROM watch_queue WHERE video_id = ?",
             arrayOf(videoId.toString()),
@@ -513,8 +613,51 @@ class LibraryRepository(context: Context) {
         }
     }
 
+    fun stageClearQueue(): List<Long> {
+        val currentIds = listQueue().map { it.id }
+        pendingClearedQueueIds.addAll(currentIds)
+        return currentIds
+    }
+
+    fun undoClearQueue(videoIds: Collection<Long> = emptyList()) {
+        if (videoIds.isEmpty()) {
+            pendingClearedQueueIds.clear()
+        } else {
+            pendingClearedQueueIds.removeAll(videoIds.toSet())
+        }
+    }
+
+    fun commitClearQueue(videoIds: Collection<Long> = emptyList()) {
+        val targets = if (videoIds.isEmpty()) {
+            pendingClearedQueueIds.toList()
+        } else {
+            videoIds.filter { it in pendingClearedQueueIds }
+        }
+        val db = dbHelper.writableDatabase
+        for (vid in targets) {
+            pendingClearedQueueIds.remove(vid)
+            db.delete("watch_queue", "video_id = ?", arrayOf(vid.toString()))
+        }
+    }
+
     fun clearQueue() {
+        pendingClearedQueueIds.clear()
         dbHelper.writableDatabase.delete("watch_queue", null, null)
+    }
+
+    fun flushPendingDeletions() {
+        if (pendingClearedQueueIds.isNotEmpty()) {
+            commitClearQueue()
+        }
+        for (bid in pendingDeletedBookmarks.toList()) {
+            commitDeleteBookmark(bid)
+        }
+        for (sid in pendingDeletedSubtitles.toList()) {
+            commitRemoveLocalSubtitle(sid)
+        }
+        for (vid in pendingDeletedVideos.toList()) {
+            commitDeleteVideo(vid)
+        }
     }
 
     fun listCollections(): List<MediaCollection> {
@@ -526,7 +669,12 @@ class LibraryRepository(context: Context) {
             dbHelper.readableDatabase.rawQuery(
                 "SELECT video_id FROM collection_items WHERE collection_id = ? ORDER BY sort_order ASC",
                 arrayOf(cid.toString()),
-            ).use { c -> while (c.moveToNext()) vids.add(c.getLong(0)) }
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val vid = c.getLong(0)
+                    if (vid !in pendingDeletedVideos) vids.add(vid)
+                }
+            }
             MediaCollection(cid, name, vids)
         }
     }
@@ -582,10 +730,18 @@ class LibraryRepository(context: Context) {
 
     fun getProfileStats(): ProfileStats {
         val vids = listVideos()
-        val totalSec = dbHelper.readableDatabase.rawQuery(
-            "SELECT COALESCE(SUM(watched_seconds), 0.0) FROM watch_history",
+        var totalSec = 0.0
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT video_id, watched_seconds FROM watch_history",
             null,
-        ).use { c -> if (c.moveToFirst()) c.getDouble(0) else 0.0 }
+        ).use { c ->
+            while (c.moveToNext()) {
+                val vid = c.getLong(0)
+                if (vid !in pendingDeletedVideos) {
+                    totalSec += c.getDouble(1)
+                }
+            }
+        }
         return ProfileStats(
             totalVideos = vids.size,
             completedCount = vids.count { it.isCompleted },
@@ -604,10 +760,12 @@ class LibraryRepository(context: Context) {
             arrayOf(limit.toString()),
         ).use { c ->
             while (c.moveToNext()) {
+                val vid = c.getLong(1)
+                if (vid in pendingDeletedVideos) continue
                 out.add(
                     WatchHistoryEntry(
                         id = c.getLong(0),
-                        videoId = c.getLong(1),
+                        videoId = vid,
                         videoTitle = c.getString(2),
                         watchedSeconds = c.getDouble(3),
                         positionSec = c.getDouble(4),
