@@ -595,8 +595,24 @@ def _ensure_control_arrow_svgs() -> tuple[str, str]:
     return up_path.as_posix(), down_path.as_posix()
 
 
+@lru_cache(maxsize=1)
+def _ensure_checkbox_check_svg() -> str:
+    out_dir = Path(tempfile.gettempdir()) / "offline_video_qss_icons"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    check_path = out_dir / "checkbox_check.svg"
+    check_svg = (
+        f'<svg width="12" height="12" xmlns="http://www.w3.org/2000/svg" '
+        f'viewBox="0 0 24 24" fill="none" stroke="{ON_ACCENT}" stroke-width="3.1" '
+        f'stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>'
+    )
+    if not check_path.exists() or check_path.read_text(encoding="utf-8") != check_svg:
+        check_path.write_text(check_svg, encoding="utf-8")
+    return check_path.as_posix()
+
+
 def build_app_stylesheet() -> str:
     up_svg, down_svg = _ensure_control_arrow_svgs()
+    check_svg = _ensure_checkbox_check_svg()
     return f"""
     QMainWindow, QDialog {{
         background-color: {BG_CANVAS};
@@ -825,9 +841,13 @@ def build_app_stylesheet() -> str:
         border: 1px solid {BORDER_HOVER};
         background-color: {BG_ELEVATED};
     }}
+    QCheckBox::indicator:hover {{
+        border-color: {ACCENT_PRIMARY};
+    }}
     QCheckBox::indicator:checked {{
         background-color: {ACCENT_PRIMARY};
         border-color: {ACCENT_PRIMARY};
+        image: url({check_svg});
     }}
     QRadioButton {{
         spacing: 8px;

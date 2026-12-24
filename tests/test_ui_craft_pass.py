@@ -226,3 +226,95 @@ def test_episode_card_always_keeps_episode_number_visible(qapp: QApplication, tm
         if hasattr(svc, "db") and hasattr(svc.db, "close"):
             svc.db.close()
 
+
+def test_empty_state_no_clip_checkbox_checkmark_and_queue_single_duration(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    from PySide6.QtCore import QRect, Qt
+    from PySide6.QtGui import QFontMetrics
+    from PySide6.QtWidgets import QCheckBox, QFrame, QLabel
+
+    from offline_video.ui import theme
+
+    qapp.setStyleSheet(theme.build_app_stylesheet())
+
+    # 1. QCheckBox checked indicator renders a visible dark checkmark inside the amber fill
+    cb = QCheckBox("Auto scan")
+    cb.setChecked(True)
+    cb.resize(160, 28)
+    cb.show()
+    qapp.processEvents()
+    cb_img = cb.grab().toImage()
+    dark_check_pixels = 0
+    amber_fill_pixels = 0
+    for y in range(cb_img.height()):
+        for x in range(min(28, cb_img.width())):
+            c = cb_img.pixelColor(x, y)
+            if c.red() > 190 and c.green() > 130 and c.blue() < 110:
+                amber_fill_pixels += 1
+            elif c.red() < 40 and c.green() < 42 and c.blue() < 48:
+                dark_check_pixels += 1
+    cb.close()
+    assert amber_fill_pixels >= 40, f"Expected amber checked indicator fill, got {amber_fill_pixels}"
+    assert dark_check_pixels >= 10, f"Expected visible dark checkmark pixels inside indicator, got {dark_check_pixels}"
+
+    # 2. EmptyStateWidget does not clip wrapped title or subtitle in RU or EN
+    svc_empty = LibraryService(tmp_path / "empty_data")
+    win_empty = MainWindow(svc_empty, headless=True)
+    try:
+        win_empty.resize(1024, 720)
+        win_empty.show()
+        for lang in ("ru", "en"):
+            win_empty.set_ui_language(lang)
+            qapp.processEvents()
+            from offline_video.ui.widgets import EmptyStateWidget
+
+            empties = [w for w in win_empty.home_view.findChildren(EmptyStateWidget) if w.isVisible()]
+            assert empties
+            ew = empties[0]
+            for lbl in (ew._title, ew._subtitle):
+                fm = QFontMetrics(lbl.font())
+                needed_h = fm.boundingRect(
+                    QRect(0, 0, max(180, lbl.width()), 2000),
+                    int(Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignHCenter),
+                    lbl.text(),
+                ).height()
+                assert lbl.height() >= needed_h, (
+                    f"EmptyStateWidget label clipped ({lang}): height={lbl.height()} < needed={needed_h}"
+                )
+    finally:
+        win_empty.close()
+        if hasattr(svc_empty, "db") and hasattr(svc_empty.db, "close"):
+            svc_empty.db.close()
+
+    # 3. Queue shows duration strictly once per item (both on Home queue and QueueCollectionsView)
+    svc = LibraryService(tmp_path / "q_data")
+    _seed_videos(svc, tmp_path, count=2)
+    v1 = svc.list_videos()[0]
+    svc.add_to_queue(v1.id)
+    dur_str = theme.format_duration(v1.duration_sec)
+
+    win = MainWindow(svc, headless=True)
+    try:
+        win.resize(1280, 780)
+        win.show()
+        qapp.processEvents()
+
+        # Home "Watch Queue" row
+        home_rows = [r for r in win.home_view.findChildren(QFrame) if r.objectName() == "VideoListRow"]
+        assert len(home_rows) == 1
+        home_dur_matches = [lbl.text() for lbl in home_rows[0].findChildren(QLabel) if dur_str in lbl.text()]
+        assert len(home_dur_matches) == 1, f"Expected duration once in Home queue row, got {home_dur_matches}"
+
+        # Queue & Collections "Watch Queue" row
+        win._select_nav_section("collections")
+        qapp.processEvents()
+        q_rows = [r for r in win.collections_view.findChildren(QFrame) if r.objectName() == "QueueRow"]
+        assert len(q_rows) == 1
+        q_dur_matches = [lbl.text() for lbl in q_rows[0].findChildren(QLabel) if dur_str in lbl.text()]
+        assert len(q_dur_matches) == 1, f"Expected duration once in QueueRow, got {q_dur_matches}"
+    finally:
+        win.close()
+        if hasattr(svc, "db") and hasattr(svc.db, "close"):
+            svc.db.close()
+

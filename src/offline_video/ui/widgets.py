@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -846,12 +847,23 @@ class EmptyStateWidget(QWidget):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        layout = QVBoxLayout(self)
-        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.setSpacing(12)
-        layout.setContentsMargins(32, 48, 32, 48)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(24, 44, 24, 44)
+        outer.setSpacing(0)
 
-        logo_label = QLabel(self)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addStretch(1)
+
+        self._box = QWidget(self)
+        self._box.setMaximumWidth(540)
+        self._box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        layout = QVBoxLayout(self._box)
+        layout.setContentsMargins(8, 0, 8, 0)
+        layout.setSpacing(12)
+
+        logo_label = QLabel(self._box)
         logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         logo_label.setPixmap(
             theme.load_logo_pixmap(
@@ -861,36 +873,70 @@ class EmptyStateWidget(QWidget):
                 color=theme.TEXT_MUTED,
             )
         )
-        layout.addWidget(logo_label)
+        layout.addWidget(logo_label, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        self._title = QLabel(title, self)
-        self._title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._title = QLabel(title, self._box)
+        self._title.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+        self._title.setWordWrap(True)
+        self._title.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self._title.setStyleSheet(
             f"font-family: {theme.FONT_DISPLAY}; font-size: 18px; font-weight: 600; color: {theme.TEXT_PRIMARY};"
         )
         layout.addWidget(self._title)
 
-        self._subtitle = QLabel(subtitle, self)
-        self._subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._subtitle = QLabel(subtitle, self._box)
+        self._subtitle.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         self._subtitle.setWordWrap(True)
-        self._subtitle.setMaximumWidth(420)
+        self._subtitle.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self._subtitle.setStyleSheet(f"font-size: 13px; color: {theme.TEXT_SECONDARY};")
         self._subtitle.setVisible(bool(subtitle))
         layout.addWidget(self._subtitle)
 
         self._cta: QPushButton | None = None
         if action_text:
-            self._cta = QPushButton(i18n.escape_mnemonic(action_text), self)
+            self._cta = QPushButton(i18n.escape_mnemonic(action_text), self._box)
             self._cta.setProperty("variant", "primary")
             self._cta.setCursor(Qt.CursorShape.PointingHandCursor)
             self._cta.setIcon(theme.render_svg_icon("plus", size=16, color=theme.ON_ACCENT))
             self._cta.clicked.connect(self.action_triggered.emit)
-            layout.addWidget(self._cta, alignment=Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(self._cta, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        row.addWidget(self._box, 1)
+        row.addStretch(1)
+        outer.addLayout(row)
+        self._sync_text_heights()
+
+    def _sync_text_heights(self) -> None:
+        avail_w = self._box.width() - 16
+        if avail_w < 180:
+            avail_w = min(520, max(240, self.width() - 64))
+        for lbl in (self._title, self._subtitle):
+            txt = lbl.text().strip()
+            if not txt:
+                lbl.setMinimumHeight(0)
+                continue
+            fm = QFontMetrics(lbl.font())
+            rect = fm.boundingRect(
+                QRect(0, 0, max(180, avail_w - 8), 2000),
+                int(Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignHCenter),
+                txt,
+            )
+            lbl.setMinimumHeight(rect.height() + 6)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._sync_text_heights()
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._sync_text_heights()
 
     def set_text(self, title: str, subtitle: str = "") -> None:
         self._title.setText(title)
         self._subtitle.setText(subtitle)
         self._subtitle.setVisible(bool(subtitle))
+        self._sync_text_heights()
 
 
 class HairlineDivider(QFrame):

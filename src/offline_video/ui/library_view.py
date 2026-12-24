@@ -148,7 +148,7 @@ def _load_thumb_pixmap(thumb_path: str, width: int, height: int) -> QPixmap | No
     )
 
 
-def _item_subtitle_line(item: VideoItem) -> str:
+def _item_subtitle_line(item: VideoItem, *, include_duration: bool = True) -> str:
     if not item.file_exists:
         return i18n.tr("item.missing")
     parts: list[str] = []
@@ -158,11 +158,13 @@ def _item_subtitle_line(item: VideoItem) -> str:
         parts.append(i18n.format_remaining(item.duration_sec - item.playback_position_sec))
     elif item.is_completed:
         parts.append(i18n.tr("item.watched"))
-    elif item.duration_sec > 0.0:
+    elif include_duration and item.duration_sec > 0.0:
         parts.append(theme.format_duration(item.duration_sec))
     if getattr(item, "user_rating", None):
         parts.append(i18n.tr("item.rating", r=item.user_rating))
-    return " | ".join(parts) if parts else item.container.upper()
+    if parts:
+        return " | ".join(parts)
+    return item.container.upper() if include_duration else ""
 
 
 _TRAILING_EP_CODE_RE = re.compile(r"^(?P<prefix>.*?)(?:\s+|^)(?P<code>S\d{1,2}E\d{1,3})$", re.IGNORECASE)
@@ -417,9 +419,11 @@ class VideoListRow(QFrame):
             relink.clicked.connect(lambda: self.context_action.emit("relink", self.item.id))
             lay.addWidget(relink)
         else:
-            meta_lbl = QLabel(_item_subtitle_line(item), self)
-            meta_lbl.setProperty("role", "muted")
-            lay.addWidget(meta_lbl)
+            meta_text = _item_subtitle_line(item, include_duration=False)
+            if meta_text:
+                meta_lbl = QLabel(meta_text, self)
+                meta_lbl.setProperty("role", "muted")
+                lay.addWidget(meta_lbl)
 
         dur_lbl = QLabel(theme.format_duration(item.duration_sec), self)
         dur_lbl.setStyleSheet(f"font-family: {theme.FONT_MONO}; font-size: 12px; color: {theme.TEXT_SECONDARY};")
@@ -1251,8 +1255,13 @@ class QueueCollectionsView(QWidget, _LibraryContextHandlerMixin):
                 hl = QHBoxLayout(row)
                 hl.setContentsMargins(10, 7, 10, 7)
                 hl.setSpacing(8)
-                lbl = ElidedLabel(item.display_title, parent=row)
+                q_prefix, q_ep = _split_episode_title(item)
+                lbl = ElidedLabel(q_prefix, parent=row, preserved_suffix=q_ep)
                 hl.addWidget(lbl, 1)
+
+                dur_lbl = QLabel(theme.format_duration(item.duration_sec), row)
+                dur_lbl.setStyleSheet(f"font-family: {theme.FONT_MONO}; font-size: 12px; color: {theme.TEXT_SECONDARY};")
+                hl.addWidget(dur_lbl)
 
                 up_btn = SvgIconButton("arrow_up", icon_size=14, min_size=(30, 30), parent=row)
                 up_btn.clicked.connect(lambda _=False, vid=item.id: self._move_queue(vid, -1))
