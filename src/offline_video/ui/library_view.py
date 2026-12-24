@@ -4,8 +4,8 @@ import hashlib
 from pathlib import Path
 from typing import Iterable
 
-from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QPixmap
+from PySide6.QtCore import QEvent, QObject, QRunnable, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QPixmap, QResizeEvent, QShowEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -538,10 +538,16 @@ class HomeSectionView(QWidget, _LibraryContextHandlerMixin):
     connect_folder_requested = Signal()
     toast_requested = Signal(str, str)
 
+    _RECENT_CARD_WIDTH = 250
+    _RECENT_GRID_SPACING = 14
+
     def __init__(self, library_service: LibraryService, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.library_service = library_service
         self._last_query = ""
+        self._recent_grid: QGridLayout | None = None
+        self._recent_cards: list[VideoCard] = []
+        self._recent_cols: int = 0
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
 
@@ -556,12 +562,78 @@ class HomeSectionView(QWidget, _LibraryContextHandlerMixin):
         self._lay = QVBoxLayout(self._container)
         self._lay.setContentsMargins(24, 20, 24, 28)
         self._lay.setSpacing(20)
+        self._scroll.viewport().installEventFilter(self)
+
+    def _available_recent_width(self) -> int:
+        margins = self._lay.contentsMargins()
+        h_pad = margins.left() + margins.right()
+        vp_w = self._scroll.viewport().width()
+        own_w = self.width()
+        win = self.window()
+        if own_w >= 300:
+            base_w = vp_w if (vp_w >= self._RECENT_CARD_WIDTH and abs(own_w - vp_w) <= 32) else own_w
+        elif win is not None and win is not self and win.width() >= 400:
+            nav = win.findChild(QWidget, "LeftNavRail")
+            rail_w = (nav.width() + 1) if (nav is not None and nav.width() >= 100) else 235
+            base_w = max(self._RECENT_CARD_WIDTH, win.width() - rail_w)
+        else:
+            base_w = max(own_w, vp_w, self._RECENT_CARD_WIDTH)
+        return max(self._RECENT_CARD_WIDTH, base_w - h_pad)
+
+    def compute_recent_columns(self) -> int:
+        avail = self._available_recent_width()
+        return max(
+            1,
+            (avail + self._RECENT_GRID_SPACING)
+            // (self._RECENT_CARD_WIDTH + self._RECENT_GRID_SPACING),
+        )
+
+    def _reflow_recent_grid(self, cols: int) -> None:
+        if self._recent_grid is None or not self._recent_cards:
+            return
+        max_prev = max(self._recent_grid.columnCount(), self._recent_cols, cols) + 1
+        for c in range(max_prev):
+            self._recent_grid.setColumnStretch(c, 0)
+        for card in self._recent_cards:
+            self._recent_grid.removeWidget(card)
+        self._recent_cols = cols
+        for idx, card in enumerate(self._recent_cards):
+            self._recent_grid.addWidget(
+                card,
+                idx // cols,
+                idx % cols,
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+            )
+        self._recent_grid.setColumnStretch(cols, 1)
+
+    def _sync_recent_columns(self) -> None:
+        if self._recent_grid is None or not self._recent_cards:
+            return
+        cols = self.compute_recent_columns()
+        if cols != self._recent_cols:
+            self._reflow_recent_grid(cols)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self._scroll.viewport() and event.type() == QEvent.Type.Resize:
+            self._sync_recent_columns()
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._sync_recent_columns()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self._sync_recent_columns()
 
     def retranslate_ui(self) -> None:
         self.refresh(search_query=self._last_query)
 
     def refresh(self, search_query: str = "") -> None:
         self._last_query = search_query
+        self._recent_grid = None
+        self._recent_cards = []
+        self._recent_cols = 0
         _clear_layout(self._lay)
         q = search_query.strip()
         all_unfiltered = self.library_service.list_videos(sort_by="last_watched")
@@ -642,23 +714,26 @@ class HomeSectionView(QWidget, _LibraryContextHandlerMixin):
                     self._lay.addWidget(row)
 
         recent_source = (
-            self.library_service.list_recently_added(limit=24 if q else 8)
+            self.library_service.list_recently_added(limit=24 if q else 12)
             if hasattr(self.library_service, "list_recently_added")
-            else all_videos[:8]
+            else all_videos[:12]
         )
-        recent = [v for v in recent_source if v.id in matched_ids][:8]
+        recent = [v for v in recent_source if v.id in matched_ids][:12]
         r_head = QLabel(i18n.tr("home.recent"), self._container)
         r_head.setProperty("role", "h2")
         self._lay.addWidget(r_head)
 
         grid = QGridLayout()
-        grid.setSpacing(14)
-        for idx, item in enumerate(recent):
-            card = VideoCard(item, card_width=250, parent=self._container)
+        grid.setHorizontalSpacing(self._RECENT_GRID_SPACING)
+        grid.setVerticalSpacing(self._RECENT_GRID_SPACING)
+        self._recent_grid = grid
+        for item in recent:
+            card = VideoCard(item, card_width=self._RECENT_CARD_WIDTH, parent=self._container)
             card.play_requested.connect(lambda vid: self.play_requested.emit(vid, None))
             card.info_requested.connect(self.info_requested.emit)
             card.context_action.connect(self.handle_item_action)
-            grid.addWidget(card, idx // 4, idx % 4)
+            self._recent_cards.append(card)
+        self._reflow_recent_grid(self.compute_recent_columns())
         self._lay.addLayout(grid)
         self._lay.addStretch(1)
 
