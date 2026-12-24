@@ -318,3 +318,34 @@ def test_empty_state_no_clip_checkbox_checkmark_and_queue_single_duration(
         if hasattr(svc, "db") and hasattr(svc.db, "close"):
             svc.db.close()
 
+
+def test_make_screenshots_foreground_activation_guard(qapp: QApplication, tmp_path: Path, monkeypatch) -> None:
+    import importlib.util
+    import pytest
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "make_screenshots.py"
+    spec = importlib.util.spec_from_file_location("make_screenshots_mod", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    svc = LibraryService(tmp_path / "data")
+    win = MainWindow(svc, headless=True)
+    try:
+        win.setAttribute(mod.Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        # Simulate an inactive window that fails foreground activation -> must raise RuntimeError
+        monkeypatch.setattr(win, "isActiveWindow", lambda: False)
+        monkeypatch.setattr(QApplication, "activeWindow", staticmethod(lambda: None))
+        with pytest.raises(RuntimeError, match="not active"):
+            mod.bring_player_to_front_and_verify_active(win, timeout_ms=50)
+        assert not win.testAttribute(mod.Qt.WidgetAttribute.WA_ShowWithoutActivating)
+
+        # Simulate active foreground window -> verification succeeds
+        monkeypatch.setattr(win, "isActiveWindow", lambda: True)
+        assert mod.bring_player_to_front_and_verify_active(win, timeout_ms=50) is True
+    finally:
+        mod._clear_topmost(win)
+        win.close()
+        if hasattr(svc, "db") and hasattr(svc.db, "close"):
+            svc.db.close()
+

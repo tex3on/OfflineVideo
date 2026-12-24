@@ -16,6 +16,7 @@ if str(ROOT_DIR / "src") not in sys.path:
 
 from PySide6.QtCore import QCoreApplication, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from offline_video import config
@@ -32,6 +33,72 @@ def _pump(ms: int = 240) -> None:
         QCoreApplication.processEvents()
         time.sleep(0.015)
     QCoreApplication.processEvents()
+
+
+def _is_player_window_active(win: MainWindow) -> bool:
+    active_win = QApplication.activeWindow()
+    return bool(
+        win.isActiveWindow()
+        or (
+            active_win is not None
+            and (
+                active_win is win
+                or active_win.parent() is win
+                or getattr(active_win, "_owner", None) is win
+            )
+        )
+    )
+
+
+def bring_player_to_front_and_verify_active(win: MainWindow, timeout_ms: int = 3000) -> bool:
+    """Bring the player window to the foreground and verify it is active before capture."""
+    win.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False)
+    win.setWindowState(
+        (win.windowState() & ~Qt.WindowState.WindowMinimized)
+        | Qt.WindowState.WindowActive
+    )
+    if not win.isVisible():
+        win.show()
+    win.raise_()
+    win.activateWindow()
+
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            hwnd = int(win.winId())
+            sw_restore = 9
+            hwnd_topmost = -1
+            swp_flags = 0x0002 | 0x0001 | 0x0040  # SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW
+            user32.ShowWindow(hwnd, sw_restore)
+            user32.SetWindowPos(hwnd, hwnd_topmost, 0, 0, 0, 0, swp_flags)
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+
+    QTest.qWaitForWindowActive(win, timeout_ms)
+    _pump(120)
+
+    if not _is_player_window_active(win):
+        raise RuntimeError(
+            "Player window is not active in the foreground before screenshot capture "
+            f"(isActiveWindow={win.isActiveWindow()}, activeWindow={QApplication.activeWindow()!r})."
+        )
+    return True
+
+
+def _clear_topmost(win: MainWindow) -> None:
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            hwnd_notopmost = -2
+            swp_flags = 0x0002 | 0x0001 | 0x0010  # SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+            ctypes.windll.user32.SetWindowPos(int(win.winId()), hwnd_notopmost, 0, 0, 0, 0, swp_flags)
+        except Exception:
+            pass
 
 
 def _make_procedural_poster(out_jpg: Path, c1: str, c2: str, accent: str, tag: str) -> str:
@@ -147,7 +214,6 @@ def main() -> int:
         svc.add_to_queue(items[3].id)
 
         win = MainWindow(svc, headless=True)
-        win.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         win.player_view.engine.load = lambda *a, **kw: True
         win.resize(1280, 780)
         win.set_ui_language("en")
@@ -207,11 +273,27 @@ def main() -> int:
         )
         win.open_player(ep1.id)
         _pump(200)
+        bring_player_to_front_and_verify_active(win)
         win.player_view._on_duration_changed(3120.0)
         win.player_view._on_position_changed(1480.0)
+        win.player_view.wake_hud()
         win.player_view.open_info_drawer()
         win.player_view.info_drawer.panel._on_search_completed(mock_cands, [])
+        win.player_view.sync_overlays()
+        win.player_view.top_hud.raise_()
+        win.player_view.bottom_hud.raise_()
+        win.player_view.info_drawer.raise_()
         _pump(260)
+        if not _is_player_window_active(win):
+            bring_player_to_front_and_verify_active(win)
+            win.player_view.wake_hud()
+            win.player_view.sync_overlays()
+            win.player_view.top_hud.raise_()
+            win.player_view.bottom_hud.raise_()
+            win.player_view.info_drawer.raise_()
+            _pump(160)
+        if not _is_player_window_active(win):
+            raise RuntimeError("Player window lost active focus before capturing 04_player_hud_subtitles.png")
         screen = win.screen()
         if screen is not None:
             geo = win.geometry()
@@ -219,6 +301,7 @@ def main() -> int:
             shot_pm.save(str(shots_dir / "04_player_hud_subtitles.png"))
         else:
             win.grab().save(str(shots_dir / "04_player_hud_subtitles.png"))
+        _clear_topmost(win)
         win.player_view.leave_player()
         _pump(180)
 
