@@ -151,35 +151,99 @@ class StatusBadge(QFrame):
 
 
 class ElidedLabel(QLabel):
-    """Single-line label that elides gracefully on resize to prevent clipping/overlap."""
+    """Single-line label that elides gracefully on resize, optionally preserving a trailing suffix (e.g. S01E04)."""
 
     def __init__(
         self,
         text: str = "",
         mode: Qt.TextElideMode = Qt.TextElideMode.ElideRight,
         parent: QWidget | None = None,
+        *,
+        preserved_suffix: str = "",
     ) -> None:
-        super().__init__(text, parent)
-        self._full_text = text
         self._elide_mode = mode
+        self._prefix_text = text
+        self._preserved_suffix = preserved_suffix.strip()
+        self._full_text = (
+            f"{self._prefix_text} {self._preserved_suffix}".strip()
+            if self._preserved_suffix
+            else text
+        )
+        self._laid_out = False
+        super().__init__(self._full_text, parent)
         self.setMinimumWidth(0)
+        self._sync_min_width()
+
+    def _sync_min_width(self) -> None:
+        if self._preserved_suffix:
+            metrics = QFontMetrics(self.font())
+            self.setMinimumWidth(metrics.horizontalAdvance(self._preserved_suffix) + 4)
+        else:
+            self.setMinimumWidth(0)
 
     def setText(self, text: str) -> None:  # noqa: N802
-        self._full_text = text
+        self._prefix_text = text
+        self._full_text = (
+            f"{self._prefix_text} {self._preserved_suffix}".strip()
+            if self._preserved_suffix
+            else text
+        )
+        self._update_elided()
+
+    def set_episode_parts(self, series_prefix: str, episode_code: str) -> None:
+        self._prefix_text = series_prefix.strip()
+        self._preserved_suffix = episode_code.strip()
+        self._full_text = (
+            f"{self._prefix_text} {self._preserved_suffix}".strip()
+            if self._preserved_suffix
+            else self._prefix_text
+        )
+        self._sync_min_width()
         self._update_elided()
 
     def fullText(self) -> str:
         return self._full_text
 
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._sync_min_width()
+            self._update_elided()
+
     def resizeEvent(self, event) -> None:  # noqa: N802
+        self._laid_out = True
         super().resizeEvent(event)
         self._update_elided()
 
     def _update_elided(self) -> None:
+        if not self._laid_out:
+            super().setText(self._full_text)
+            return
         width = max(10, self.width() - 2)
         metrics = QFontMetrics(self.font())
+        if self._preserved_suffix:
+            if not self._prefix_text:
+                super().setText(self._preserved_suffix)
+                self.setToolTip("")
+                return
+            sep_suffix = f" {self._preserved_suffix}"
+            suffix_w = metrics.horizontalAdvance(sep_suffix)
+            if width <= suffix_w + 8:
+                super().setText(self._preserved_suffix)
+                self.setToolTip(self._full_text)
+                return
+            prefix_budget = width - suffix_w
+            elided_prefix = metrics.elidedText(
+                self._prefix_text,
+                Qt.TextElideMode.ElideRight,
+                prefix_budget,
+            )
+            super().setText(f"{elided_prefix}{sep_suffix}")
+            self.setToolTip(self._full_text if elided_prefix != self._prefix_text else "")
+            return
         elided = metrics.elidedText(self._full_text, self._elide_mode, width)
         super().setText(elided)
+        self.setToolTip(self._full_text if elided != self._full_text else "")
 
 
 class FloatingOverlayWindow(QWidget):

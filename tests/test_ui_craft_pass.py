@@ -189,3 +189,40 @@ def test_undo_toast_6s_deferred_deletions(qapp: QApplication, tmp_path: Path) ->
         if hasattr(svc, "db") and hasattr(svc.db, "close"):
             svc.db.close()
 
+
+def test_episode_card_always_keeps_episode_number_visible(qapp: QApplication, tmp_path: Path) -> None:
+    svc = LibraryService(tmp_path / "data")
+    long_ep = tmp_path / "The Chronicles of the Midnight Lighthouse Observatory 1-4.mp4"
+    long_ep.write_bytes(b"00")
+    item = svc.add_file(
+        long_ep,
+        probe_result=ProbeResult(
+            duration_sec=2800.0,
+            file_size_bytes=1024,
+            container="mp4",
+            width=1920,
+            height=1080,
+            video_codec="h264",
+        ),
+    )
+    assert item.media_type == "series"
+    assert item.season_number == 1
+    assert item.episode_number == 4
+
+    win = MainWindow(svc, headless=True)
+    try:
+        win.resize(1024, 760)
+        win.show()
+        win._select_nav_section("library")
+        qapp.processEvents()
+
+        cards = win.library_view.findChildren(type(win.home_view._recent_cards[0]))
+        assert cards, "Expected at least one VideoCard in library view"
+        rendered = cards[0].title_label.text()
+        assert rendered.endswith("S01E04"), f"Episode code must remain visible at end, got: {rendered!r}"
+        assert "…" in rendered or "..." in rendered, f"Long series name should elide, got: {rendered!r}"
+    finally:
+        win.close()
+        if hasattr(svc, "db") and hasattr(svc.db, "close"):
+            svc.db.close()
+

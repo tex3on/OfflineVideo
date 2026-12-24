@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 from typing import Iterable
 
@@ -164,6 +165,35 @@ def _item_subtitle_line(item: VideoItem) -> str:
     return " | ".join(parts) if parts else item.container.upper()
 
 
+_TRAILING_EP_CODE_RE = re.compile(r"^(?P<prefix>.*?)(?:\s+|^)(?P<code>S\d{1,2}E\d{1,3})$", re.IGNORECASE)
+
+
+def _split_episode_title(item: VideoItem) -> tuple[str, str]:
+    """Return (series_title_to_elide, always_visible_episode_code) for series episode items."""
+    raw = (item.display_title or "").strip()
+    if (
+        item.media_type == "series"
+        and item.season_number is not None
+        and item.episode_number is not None
+        and int(item.season_number) > 0
+        and int(item.episode_number) > 0
+    ):
+        ep_code = f"S{int(item.season_number):02d}E{int(item.episode_number):02d}"
+        m = _TRAILING_EP_CODE_RE.match(raw)
+        if m is not None:
+            prefix = m.group("prefix").strip() or item.series_name.strip()
+            return (prefix, ep_code)
+        if raw.casefold() == ep_code.casefold():
+            return (item.series_name.strip(), ep_code)
+        prefix = raw or item.series_name.strip()
+        return (prefix, ep_code)
+
+    m = _TRAILING_EP_CODE_RE.match(raw)
+    if m is not None and m.group("prefix").strip():
+        return (m.group("prefix").strip(), m.group("code").upper())
+    return (raw, "")
+
+
 class VideoCard(QFrame):
     """16:9 Kino Slate media item card with subtle hover border and zero card-soup."""
 
@@ -233,8 +263,10 @@ class VideoCard(QFrame):
         title_row = QHBoxLayout()
         title_row.setContentsMargins(10, 2, 8, 0)
         title_row.setSpacing(4)
-        title_lbl = ElidedLabel(item.display_title, parent=self)
+        title_prefix, ep_code = _split_episode_title(item)
+        title_lbl = ElidedLabel(title_prefix, parent=self, preserved_suffix=ep_code)
         title_lbl.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {theme.TEXT_PRIMARY};")
+        self.title_label = title_lbl
         title_row.addWidget(title_lbl, 1)
 
         fav_btn = SvgIconButton(
@@ -372,8 +404,10 @@ class VideoListRow(QFrame):
         play_btn.clicked.connect(lambda: self.play_requested.emit(self.item.id))
         lay.addWidget(play_btn)
 
-        title_lbl = ElidedLabel(item.display_title, parent=self)
+        title_prefix, ep_code = _split_episode_title(item)
+        title_lbl = ElidedLabel(title_prefix, parent=self, preserved_suffix=ep_code)
         title_lbl.setStyleSheet(f"font-size: 14px; font-weight: 500; color: {theme.TEXT_PRIMARY};")
+        self.title_label = title_lbl
         lay.addWidget(title_lbl, 1)
 
         if not item.file_exists:
@@ -770,7 +804,8 @@ class HomeSectionView(QWidget, _LibraryContextHandlerMixin):
 
         info = QVBoxLayout()
         info.setSpacing(8)
-        title = ElidedLabel(item.display_title, parent=hero)
+        title_prefix, ep_code = _split_episode_title(item)
+        title = ElidedLabel(title_prefix, parent=hero, preserved_suffix=ep_code)
         title.setProperty("role", "h1")
         info.addWidget(title)
 
