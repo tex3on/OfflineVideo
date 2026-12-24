@@ -55,6 +55,10 @@ class LibraryService:
         config.ensure_data_dirs(self.data_dir)
         self.db_path = Path(db_path).resolve() if db_path is not None else (self.data_dir / "library.db")
         self.db = Database(self.db_path)
+        self._pending_deleted_videos: set[int] = set()
+        self._pending_deleted_subtitles: set[int] = set()
+        self._pending_deleted_bookmarks: set[int] = set()
+        self._pending_cleared_queue_ids: set[int] = set()
         self.reparse_unclassified_videos()
 
     # ------------------------------------------------------------------
@@ -377,6 +381,8 @@ class LibraryService:
         return added_items
 
     def get_video(self, video_id: int) -> VideoItem | None:
+        if int(video_id) in self._pending_deleted_videos:
+            return None
         with self.db.read() as conn:
             row = conn.execute("SELECT * FROM videos WHERE id = ?", (int(video_id),)).fetchone()
             return self._row_to_video(row) if row is not None else None
@@ -462,7 +468,11 @@ class LibraryService:
             else:
                 rows = conn.execute("SELECT * FROM videos").fetchall()
 
-        items = [self._row_to_video(row) for row in rows]
+        items = [
+            self._row_to_video(row)
+            for row in rows
+            if int(row["id"]) not in self._pending_deleted_videos
+        ]
 
         if favorites_only:
             items = [item for item in items if item.is_favorite]
@@ -882,22 +892,42 @@ class LibraryService:
             return None
         return random.choice(episodes)
 
+    def stage_delete_video(self, video_id: int) -> None:
+        self._pending_deleted_videos.add(int(video_id))
+
+    def undo_delete_video(self, video_id: int) -> None:
+        self._pending_deleted_videos.discard(int(video_id))
+
+    def commit_delete_video(self, video_id: int, delete_subtitles: bool = True) -> None:
+        vid = int(video_id)
+        if vid in self._pending_deleted_videos:
+            self._pending_deleted_videos.discard(vid)
+            self.delete_video(vid, delete_subtitles=delete_subtitles)
+
     def delete_video(self, video_id: int, delete_subtitles: bool = True) -> None:
+        self._pending_deleted_videos.discard(int(video_id))
         sub_paths: list[Path] = []
         if delete_subtitles:
-            for sub in self.list_local_subtitles(video_id):
-                sub_paths.append(Path(sub.file_path))
+            with self.db.read() as conn:
+                sub_rows = conn.execute(
+                    "SELECT id, file_path FROM local_subtitles WHERE video_id = ?",
+                    (int(video_id),),
+                ).fetchall()
+            for r in sub_rows:
+                self._pending_deleted_subtitles.discard(int(r["id"]))
+                sub_paths.append(Path(str(r["file_path"])))
 
         with self.db.transaction() as conn:
             conn.execute("DELETE FROM videos WHERE id = ?", (int(video_id),))
 
         if delete_subtitles:
             for sp in sub_paths:
-                try:
-                    if sp.is_file():
-                        sp.unlink()
-                except OSError:
-                    pass
+                for cand in (sp, sp.with_suffix(sp.suffix + ".orig")):
+                    try:
+                        if cand.is_file():
+                            cand.unlink()
+                    except OSError:
+                        pass
             sub_dir = self.data_dir / "subtitles" / str(int(video_id))
             try:
                 if sub_dir.is_dir() and not any(sub_dir.iterdir()):
@@ -942,7 +972,11 @@ class LibraryService:
                 "SELECT * FROM local_subtitles WHERE video_id = ? ORDER BY id ASC",
                 (int(video_id),),
             ).fetchall()
-            return [self._row_to_local_subtitle(row) for row in rows]
+            return [
+                self._row_to_local_subtitle(row)
+                for row in rows
+                if int(row["id"]) not in self._pending_deleted_subtitles
+            ]
 
     def dedupe_local_subtitles(self, video_id: int, prefer_id: int | None = None) -> int:
         """Keep one subtitle per (language, title) for a video; returns how many duplicates were removed."""
@@ -1085,7 +1119,20 @@ class LibraryService:
 
         threading.Thread(target=_job, name=f"subsync-{subtitle_id}", daemon=True).start()
 
+    def stage_remove_local_subtitle(self, subtitle_id: int) -> None:
+        self._pending_deleted_subtitles.add(int(subtitle_id))
+
+    def undo_remove_local_subtitle(self, subtitle_id: int) -> None:
+        self._pending_deleted_subtitles.discard(int(subtitle_id))
+
+    def commit_remove_local_subtitle(self, subtitle_id: int, delete_file: bool = True) -> None:
+        sid = int(subtitle_id)
+        if sid in self._pending_deleted_subtitles:
+            self._pending_deleted_subtitles.discard(sid)
+            self.remove_local_subtitle(sid, delete_file=delete_file)
+
     def remove_local_subtitle(self, subtitle_id: int, delete_file: bool = True) -> None:
+        self._pending_deleted_subtitles.discard(int(subtitle_id))
         sub_path: Path | None = None
         with self.db.transaction() as conn:
             row = conn.execute(
@@ -1097,11 +1144,12 @@ class LibraryService:
                 conn.execute("DELETE FROM local_subtitles WHERE id = ?", (int(subtitle_id),))
 
         if delete_file and sub_path is not None:
-            try:
-                if sub_path.is_file():
-                    sub_path.unlink()
-            except OSError:
-                pass
+            for cand in (sub_path, sub_path.with_suffix(sub_path.suffix + ".orig")):
+                try:
+                    if cand.is_file():
+                        cand.unlink()
+                except OSError:
+                    pass
 
     # ------------------------------------------------------------------
     # Application Settings & Subtitle Style
@@ -1164,7 +1212,12 @@ class LibraryService:
                 rows = conn.execute(
                     "SELECT * FROM video_bookmarks ORDER BY created_at DESC, id DESC"
                 ).fetchall()
-            return [self._row_to_bookmark(r) for r in rows]
+            return [
+                self._row_to_bookmark(r)
+                for r in rows
+                if int(r["id"]) not in self._pending_deleted_bookmarks
+                and int(r["video_id"]) not in self._pending_deleted_videos
+            ]
 
     def add_bookmark(
         self,
@@ -1188,7 +1241,20 @@ class LibraryService:
             row = conn.execute("SELECT * FROM video_bookmarks WHERE id = ?", (cur.lastrowid,)).fetchone()
             return self._row_to_bookmark(row)
 
+    def stage_delete_bookmark(self, bookmark_id: int) -> None:
+        self._pending_deleted_bookmarks.add(int(bookmark_id))
+
+    def undo_delete_bookmark(self, bookmark_id: int) -> None:
+        self._pending_deleted_bookmarks.discard(int(bookmark_id))
+
+    def commit_delete_bookmark(self, bookmark_id: int) -> None:
+        bid = int(bookmark_id)
+        if bid in self._pending_deleted_bookmarks:
+            self._pending_deleted_bookmarks.discard(bid)
+            self.delete_bookmark(bid)
+
     def delete_bookmark(self, bookmark_id: int) -> None:
+        self._pending_deleted_bookmarks.discard(int(bookmark_id))
         with self.db.transaction() as conn:
             conn.execute("DELETE FROM video_bookmarks WHERE id = ?", (int(bookmark_id),))
 
@@ -1205,9 +1271,15 @@ class LibraryService:
                 ORDER BY q.position_order ASC, q.added_at ASC
                 """
             ).fetchall()
-            return [self._row_to_video(r) for r in rows]
+            return [
+                self._row_to_video(r)
+                for r in rows
+                if int(r["id"]) not in self._pending_deleted_videos
+                and int(r["id"]) not in self._pending_cleared_queue_ids
+            ]
 
     def add_to_queue(self, video_id: int) -> None:
+        self._pending_cleared_queue_ids.discard(int(video_id))
         now_iso = _utc_now_iso()
         with self.db.transaction() as conn:
             if conn.execute("SELECT id FROM videos WHERE id = ?", (int(video_id),)).fetchone() is None:
@@ -1251,9 +1323,42 @@ class LibraryService:
                     (pos, vid),
                 )
 
+    def stage_clear_queue(self) -> list[int]:
+        current_ids = [v.id for v in self.list_queue()]
+        self._pending_cleared_queue_ids.update(current_ids)
+        return current_ids
+
+    def undo_clear_queue(self, video_ids: Iterable[int] | None = None) -> None:
+        if video_ids is None:
+            self._pending_cleared_queue_ids.clear()
+            return
+        for vid in video_ids:
+            self._pending_cleared_queue_ids.discard(int(vid))
+
+    def commit_clear_queue(self, video_ids: Iterable[int] | None = None) -> None:
+        targets = (
+            [int(v) for v in video_ids if int(v) in self._pending_cleared_queue_ids]
+            if video_ids is not None
+            else list(self._pending_cleared_queue_ids)
+        )
+        for vid in targets:
+            self._pending_cleared_queue_ids.discard(vid)
+            self.remove_from_queue(vid)
+
     def clear_queue(self) -> None:
+        self._pending_cleared_queue_ids.clear()
         with self.db.transaction() as conn:
             conn.execute("DELETE FROM watch_queue")
+
+    def flush_pending_deletions(self) -> None:
+        if self._pending_cleared_queue_ids:
+            self.commit_clear_queue()
+        for bid in list(self._pending_deleted_bookmarks):
+            self.commit_delete_bookmark(bid)
+        for sid in list(self._pending_deleted_subtitles):
+            self.commit_remove_local_subtitle(sid, delete_file=True)
+        for vid in list(self._pending_deleted_videos):
+            self.commit_delete_video(vid, delete_subtitles=True)
 
     def get_up_next(self, current_video_id: int) -> VideoItem | None:
         next_ep = self.get_next_episode(current_video_id)
@@ -1346,7 +1451,11 @@ class LibraryService:
                 """,
                 (int(collection_id),),
             ).fetchall()
-            return [self._row_to_video(r) for r in rows]
+            return [
+                self._row_to_video(r)
+                for r in rows
+                if int(r["id"]) not in self._pending_deleted_videos
+            ]
 
     def add_to_collection(self, collection_id: int, video_id: int) -> None:
         now_iso = _utc_now_iso()
@@ -1448,6 +1557,7 @@ class LibraryService:
                     watched_seconds=float(r["watched_seconds"] or 0.0),
                 )
                 for r in rows
+                if int(r["video_id"]) not in self._pending_deleted_videos
             ]
 
     def delete_watch_history_entry(self, entry_id: int) -> None:
@@ -1455,37 +1565,23 @@ class LibraryService:
             conn.execute("DELETE FROM watch_history WHERE id = ?", (int(entry_id),))
 
     def get_profile_stats(self) -> ProfileStats:
+        videos = self.list_videos()
+        bookmarks = self.list_bookmarks(None)
         with self.db.read() as conn:
-            total_watched = float(
-                conn.execute("SELECT COALESCE(SUM(watched_seconds), 0.0) FROM watch_history").fetchone()[0]
-            )
-            completed_movies = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM videos WHERE is_completed = 1 AND media_type = 'movie'"
-                ).fetchone()[0]
-            )
-            completed_episodes = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM videos WHERE is_completed = 1 AND media_type = 'series'"
-                ).fetchone()[0]
-            )
-            total_bookmarks = int(
-                conn.execute("SELECT COUNT(*) FROM video_bookmarks").fetchone()[0]
-            )
-            rated_count = int(
-                conn.execute("SELECT COUNT(*) FROM videos WHERE user_rating IS NOT NULL").fetchone()[0]
-            )
-            favorites_count = int(
-                conn.execute("SELECT COUNT(*) FROM videos WHERE is_favorite = 1").fetchone()[0]
-            )
-            return ProfileStats(
-                total_watched_seconds=total_watched,
-                completed_movies=completed_movies,
-                completed_episodes=completed_episodes,
-                total_bookmarks=total_bookmarks,
-                rated_count=rated_count,
-                favorites_count=favorites_count,
-            )
+            wh_rows = conn.execute("SELECT video_id, watched_seconds FROM watch_history").fetchall()
+        total_watched = sum(
+            float(r["watched_seconds"] or 0.0)
+            for r in wh_rows
+            if int(r["video_id"]) not in self._pending_deleted_videos
+        )
+        return ProfileStats(
+            total_watched_seconds=total_watched,
+            completed_movies=sum(1 for v in videos if v.is_completed and v.media_type == "movie"),
+            completed_episodes=sum(1 for v in videos if v.is_completed and v.media_type == "series"),
+            total_bookmarks=len(bookmarks),
+            rated_count=sum(1 for v in videos if v.user_rating is not None),
+            favorites_count=sum(1 for v in videos if v.is_favorite),
+        )
 
     # ------------------------------------------------------------------
     # Watched Folders

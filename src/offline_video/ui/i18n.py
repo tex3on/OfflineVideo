@@ -32,6 +32,10 @@ STRINGS: dict[str, dict[str, str]] = {
     "status.adding": {"ru": "Добавление {idx}/{total}: {name}", "en": "Adding {idx}/{total}: {name}"},
     "toast.added_count": {"ru": "Добавлено или обновлено видео: {count}", "en": "Added or updated videos: {count}"},
     "toast.deleted": {"ru": "Видео удалено из библиотеки", "en": "Removed from library"},
+    "toast.undo": {"ru": "Отменить", "en": "Undo"},
+    "toast.sub_deleted": {"ru": "Субтитры удалены", "en": "Subtitle removed"},
+    "toast.bookmark_deleted": {"ru": "Закладка удалена", "en": "Bookmark removed"},
+    "toast.queue_cleared": {"ru": "Очередь очищена", "en": "Watch queue cleared"},
 
     # Home & Library
     "home.empty_title": {"ru": "Добавьте видео или папку с фильмами", "en": "Add videos or a movie folder"},

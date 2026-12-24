@@ -33,6 +33,8 @@ from offline_video.ui.widgets import (
     HairlineDivider,
     StatusBadge,
     SvgIconButton,
+    UNDO_TOAST_DURATION_MS,
+    find_undo_host,
 )
 
 
@@ -526,9 +528,17 @@ class _LibraryContextHandlerMixin:
                 self.library_service.relink_file(video_id, p, probe_result=probe)
                 self.refresh()  # type: ignore[attr-defined]
         elif action == "delete":
-            self.library_service.delete_video(video_id, delete_subtitles=True)
-            self.refresh()  # type: ignore[attr-defined]
-            self.toast_requested.emit(i18n.tr("toast.deleted"), "info")  # type: ignore[attr-defined]
+            host = find_undo_host(self if isinstance(self, QWidget) else None)
+            if host is not None and hasattr(host, "request_delete_video"):
+                host.request_delete_video(video_id, from_info=False)
+            else:
+                self.library_service.stage_delete_video(video_id)
+                self.refresh()  # type: ignore[attr-defined]
+                QTimer.singleShot(
+                    UNDO_TOAST_DURATION_MS,
+                    lambda vid=video_id: self.library_service.commit_delete_video(vid, delete_subtitles=True),
+                )
+                self.toast_requested.emit(i18n.tr("toast.deleted"), "info")  # type: ignore[attr-defined]
 
 
 class HomeSectionView(QWidget, _LibraryContextHandlerMixin):
@@ -1307,8 +1317,37 @@ class QueueCollectionsView(QWidget, _LibraryContextHandlerMixin):
         self.refresh()
 
     def _on_clear_queue(self) -> None:
-        self.library_service.clear_queue()
-        self.refresh()
+        staged_ids = (
+            self.library_service.stage_clear_queue()
+            if hasattr(self.library_service, "stage_clear_queue")
+            else []
+        )
+        if not staged_ids:
+            return
+        host = find_undo_host(self)
+        if host is not None and hasattr(host, "refresh_library"):
+            host.refresh_library()
+        else:
+            self.refresh()
+
+        def _commit() -> None:
+            self.library_service.commit_clear_queue(staged_ids)
+
+        def _undo() -> None:
+            self.library_service.undo_clear_queue(staged_ids)
+            if host is not None and hasattr(host, "refresh_library"):
+                host.refresh_library()
+            else:
+                self.refresh()
+
+        if host is not None:
+            host.schedule_undoable_action(
+                i18n.tr("toast.queue_cleared"),
+                commit_fn=_commit,
+                undo_fn=_undo,
+            )
+        else:
+            QTimer.singleShot(UNDO_TOAST_DURATION_MS, _commit)
 
     def _on_create_collection(self) -> None:
         name, ok = QInputDialog.getText(self, i18n.tr("qc.new_col_title"), i18n.tr("qc.new_col_prompt"))
@@ -1527,8 +1566,37 @@ class ProfileHistoryView(QWidget):
             self._lay.addWidget(row)
 
     def _delete_bookmark(self, bm_id: int) -> None:
-        self.library_service.delete_bookmark(bm_id)
+        self.library_service.stage_delete_bookmark(bm_id)
         self.refresh()
+        host = find_undo_host(self)
+        if host is not None:
+            info_panel = getattr(getattr(host, "info_view", None), "panel", None)
+            drawer_panel = getattr(getattr(getattr(host, "player_view", None), "info_drawer", None), "panel", None)
+            for pnl in (info_panel, drawer_panel):
+                if pnl is not None and getattr(pnl, "_video", None) is not None:
+                    pnl.refresh_bookmarks()
+
+        def _commit() -> None:
+            self.library_service.commit_delete_bookmark(bm_id)
+
+        def _undo() -> None:
+            self.library_service.undo_delete_bookmark(bm_id)
+            self.refresh()
+            if host is not None:
+                info_panel = getattr(getattr(host, "info_view", None), "panel", None)
+                drawer_panel = getattr(getattr(getattr(host, "player_view", None), "info_drawer", None), "panel", None)
+                for pnl in (info_panel, drawer_panel):
+                    if pnl is not None and getattr(pnl, "_video", None) is not None:
+                        pnl.refresh_bookmarks()
+
+        if host is not None:
+            host.schedule_undoable_action(
+                i18n.tr("toast.bookmark_deleted"),
+                commit_fn=_commit,
+                undo_fn=_undo,
+            )
+        else:
+            QTimer.singleShot(UNDO_TOAST_DURATION_MS, _commit)
 
     def _render_ratings(self, limit: int | None = None) -> None:
         videos = self.library_service.list_videos(sort_by="rating_desc")

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QEvent, Qt, QThread, Signal
+from PySide6.QtCore import QEvent, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -45,6 +45,8 @@ from offline_video.ui.widgets import (
     StarRatingWidget,
     StatusBadge,
     SvgIconButton,
+    UNDO_TOAST_DURATION_MS,
+    find_undo_host,
 )
 
 _AUDIO_COMBO_CODES: tuple[str, ...] = ("en", "ja", "ko", "fr", "de", "es")
@@ -1821,22 +1823,61 @@ class VideoInfoPanel(QWidget):
     def _on_remove_local_sub(self, sub_id: int) -> None:
         if self._video is None:
             return
+        vid = self._video.id
         removed_key = f"ext:{sub_id}"
         was_active = self._video.selected_subtitle_key == removed_key
         was_secondary = getattr(self._video, "selected_secondary_subtitle_key", "") == removed_key
-        self.library_service.remove_local_subtitle(sub_id, delete_file=True)
+        self.library_service.stage_remove_local_subtitle(sub_id)
         if was_active:
-            self.library_service.update_playback_state(self._video.id, selected_subtitle_key="")
-            self.subtitle_selected.emit(self._video.id, "")
+            self.library_service.update_playback_state(vid, selected_subtitle_key="")
+            self._video.selected_subtitle_key = ""
+            self.subtitle_selected.emit(vid, "")
         if was_secondary:
             try:
-                self.library_service.update_playback_state(self._video.id, selected_secondary_subtitle_key="")
+                self.library_service.update_playback_state(vid, selected_secondary_subtitle_key="")
             except TypeError:
                 pass
             if hasattr(self._video, "selected_secondary_subtitle_key"):
                 self._video.selected_secondary_subtitle_key = ""
         self.refresh_local_subtitles()
-        self.subtitles_changed.emit(self._video.id)
+        self.subtitles_changed.emit(vid)
+
+        host = find_undo_host(self)
+
+        def _commit() -> None:
+            self.library_service.commit_remove_local_subtitle(sub_id, delete_file=True)
+
+        def _undo() -> None:
+            self.library_service.undo_remove_local_subtitle(sub_id)
+            cur_vid = self.library_service.get_video(vid)
+            restore_active = was_active and cur_vid is not None and not cur_vid.selected_subtitle_key
+            if restore_active:
+                self.library_service.update_playback_state(vid, selected_subtitle_key=removed_key)
+            if self._video is not None and self._video.id == vid:
+                if restore_active:
+                    self._video.selected_subtitle_key = removed_key
+                self.refresh_local_subtitles()
+            if host is not None:
+                for pnl in (
+                    getattr(getattr(host, "info_view", None), "panel", None),
+                    getattr(getattr(getattr(host, "player_view", None), "info_drawer", None), "panel", None),
+                ):
+                    if pnl is not None and pnl is not self and getattr(pnl, "_video", None) is not None and pnl._video.id == vid:
+                        if restore_active:
+                            pnl._video.selected_subtitle_key = removed_key
+                        pnl.refresh_local_subtitles()
+            if restore_active:
+                self.subtitle_selected.emit(vid, removed_key)
+            self.subtitles_changed.emit(vid)
+
+        if host is not None:
+            host.schedule_undoable_action(
+                i18n.tr("toast.sub_deleted"),
+                commit_fn=_commit,
+                undo_fn=_undo,
+            )
+        else:
+            QTimer.singleShot(UNDO_TOAST_DURATION_MS, _commit)
 
     def _on_import_local_subtitle(self) -> None:
         if self._video is None:
@@ -2082,11 +2123,43 @@ class VideoInfoPanel(QWidget):
             self.play_requested.emit(self._video.id)
 
     def _on_delete_bookmark(self, bookmark_id: int) -> None:
-        if hasattr(self.library_service, "delete_bookmark"):
-            self.library_service.delete_bookmark(bookmark_id)
-            self.refresh_bookmarks()
-            if self._video is not None:
-                self.video_updated.emit(self._video.id)
+        if not hasattr(self.library_service, "stage_delete_bookmark"):
+            return
+        vid = self._video.id if self._video is not None else None
+        self.library_service.stage_delete_bookmark(bookmark_id)
+        self.refresh_bookmarks()
+        if vid is not None:
+            self.video_updated.emit(vid)
+
+        host = find_undo_host(self)
+
+        def _commit() -> None:
+            self.library_service.commit_delete_bookmark(bookmark_id)
+
+        def _undo() -> None:
+            self.library_service.undo_delete_bookmark(bookmark_id)
+            if self._video is not None and self._video.id == vid:
+                self.refresh_bookmarks()
+            if host is not None:
+                for pnl in (
+                    getattr(getattr(host, "info_view", None), "panel", None),
+                    getattr(getattr(getattr(host, "player_view", None), "info_drawer", None), "panel", None),
+                ):
+                    if pnl is not None and pnl is not self and getattr(pnl, "_video", None) is not None and pnl._video.id == vid:
+                        pnl.refresh_bookmarks()
+                if hasattr(host, "profile_view"):
+                    host.profile_view.refresh()
+            if vid is not None:
+                self.video_updated.emit(vid)
+
+        if host is not None:
+            host.schedule_undoable_action(
+                i18n.tr("toast.bookmark_deleted"),
+                commit_fn=_commit,
+                undo_fn=_undo,
+            )
+        else:
+            QTimer.singleShot(UNDO_TOAST_DURATION_MS, _commit)
 
     def _on_relink_file(self) -> None:
         if self._video is None:
@@ -2114,7 +2187,15 @@ class VideoInfoPanel(QWidget):
         if self._video is None:
             return
         vid = self._video.id
-        self.library_service.delete_video(vid, delete_subtitles=True)
+        host = find_undo_host(self)
+        if host is not None and hasattr(host, "request_delete_video"):
+            host.request_delete_video(vid, from_info=True)
+            return
+        self.library_service.stage_delete_video(vid)
+        QTimer.singleShot(
+            UNDO_TOAST_DURATION_MS,
+            lambda v=vid: self.library_service.commit_delete_video(v, delete_subtitles=True),
+        )
         self.video_deleted.emit(vid)
 
     @staticmethod

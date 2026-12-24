@@ -1037,6 +1037,7 @@ class PlayerView(QWidget):
         self.info_drawer.panel.subtitle_timing_reset.connect(self._on_subtitle_timing_reset)
         self.info_drawer.panel.bookmark_jump_requested.connect(self._on_seek_requested)
         self.info_drawer.panel.video_updated.connect(self._on_drawer_video_updated)
+        self.info_drawer.panel.toast_requested.connect(self.toast_requested.emit)
 
         self.bookmark_popover.submitted.connect(self._on_bookmark_submitted)
         self.next_overlay.watch_now_clicked.connect(self._play_next_up)

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Callable, Iterable
 
 from PySide6.QtCore import (
     QAbstractAnimation,
@@ -351,24 +351,43 @@ class FloatingPopover(FloatingOverlayWindow):
         return False
 
 
+UNDO_TOAST_DURATION_MS = 6000
+
+
+def find_undo_host(widget: QWidget | None) -> Any | None:
+    """Locate the owning MainWindow (including across Qt.Tool floating overlays)."""
+    cur: QWidget | None = widget
+    visited: set[int] = set()
+    while cur is not None and id(cur) not in visited:
+        visited.add(id(cur))
+        if hasattr(cur, "schedule_undoable_action"):
+            return cur
+        owner = getattr(cur, "_owner", None)
+        if isinstance(owner, QWidget) and id(owner) not in visited:
+            cur = owner
+            continue
+        cur = cur.parentWidget()
+    return None
+
+
 class ToastOverlay(FloatingOverlayWindow):
-    """Non-activating bottom-left feedback toast (180ms fade, auto-dismiss 2.2s)."""
+    """Non-activating bottom-left feedback toast with optional interactive Undo button."""
 
     def __init__(self, owner: QWidget, *, motion: MotionController | None = None) -> None:
-        super().__init__(owner, motion=motion, non_activating=True, transparent_for_input=True)
+        super().__init__(owner, motion=motion, non_activating=True, transparent_for_input=False)
         self.setObjectName("ToastOverlay")
         self.setStyleSheet(
             f"""
             QWidget#ToastOverlay {{
-                background-color: rgba(24, 26, 30, 0.94);
+                background-color: rgba(24, 26, 30, 0.96);
                 border: 1px solid {theme.BORDER_HAIRLINE};
                 border-radius: 8px;
             }}
             """
         )
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 8, 14, 8)
-        layout.setSpacing(8)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(10)
 
         self._icon = QLabel(self)
         self._icon.setFixedSize(16, 16)
@@ -377,10 +396,58 @@ class ToastOverlay(FloatingOverlayWindow):
         layout.addWidget(self._icon)
         layout.addWidget(self._label)
 
+        self._action_cb: Callable[[], None] | None = None
+        self._action_btn = QPushButton("", self)
+        self._action_btn.setObjectName("ToastActionBtn")
+        self._action_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._action_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        # Nested corner radius: outer 8px - (1px border + 3px margin) => 5px (>= 8/2)
+        self._action_btn.setStyleSheet(
+            f"""
+            QPushButton#ToastActionBtn {{
+                background-color: rgba(226, 168, 75, 0.14);
+                color: {theme.ACCENT_PRIMARY};
+                border: 1px solid rgba(226, 168, 75, 0.42);
+                border-radius: 5px;
+                padding: 3px 10px;
+                min-height: 22px;
+                font-size: 12px;
+                font-weight: 600;
+            }}
+            QPushButton#ToastActionBtn:hover {{
+                background-color: rgba(226, 168, 75, 0.24);
+                border-color: {theme.ACCENT_PRIMARY};
+            }}
+            QPushButton#ToastActionBtn:pressed {{
+                background-color: rgba(226, 168, 75, 0.32);
+            }}
+            """
+        )
+        self._action_btn.setVisible(False)
+        self._action_btn.clicked.connect(self.trigger_action)
+        layout.addWidget(self._action_btn)
+
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._on_timeout)
         self._bottom_offset = 24
+
+    @property
+    def action_button(self) -> QPushButton:
+        return self._action_btn
+
+    def has_active_action(self) -> bool:
+        return self._action_cb is not None and self._action_btn.isVisible()
+
+    def trigger_action(self) -> bool:
+        cb = self._action_cb
+        if cb is None:
+            return False
+        self._action_cb = None
+        self._timer.stop()
+        self.hide_animated(duration_ms=140)
+        cb()
+        return True
 
     def show_message(
         self,
@@ -389,6 +456,8 @@ class ToastOverlay(FloatingOverlayWindow):
         kind: str = "success",
         bottom_offset: int = 24,
         duration_ms: int = 2200,
+        action_text: str = "",
+        on_action: Callable[[], None] | None = None,
     ) -> None:
         color = {
             "success": theme.STATUS_SUCCESS,
@@ -406,6 +475,13 @@ class ToastOverlay(FloatingOverlayWindow):
         self._bottom_offset = bottom_offset
         self._icon.setPixmap(theme.render_svg_pixmap(theme.ICONS[icon_name], size=15, color=color))
         self._label.setText(text)
+        if on_action is not None and action_text:
+            self._action_cb = on_action
+            self._action_btn.setText(i18n.escape_mnemonic(action_text))
+            self._action_btn.setVisible(True)
+        else:
+            self._action_cb = None
+            self._action_btn.setVisible(False)
         self.adjustSize()
         self.sync_position()
         self.show_animated(duration_ms=180)
@@ -416,16 +492,22 @@ class ToastOverlay(FloatingOverlayWindow):
         if self._owner is None or not self._owner.isVisible():
             return
         owner_top_left = self._owner.mapToGlobal(QPoint(0, 0))
-        desired_x = owner_top_left.x() + 20
+        left_offset = 20
+        nav = self._owner.findChild(QWidget, "LeftNavRail")
+        if nav is not None and nav.isVisible():
+            left_offset = nav.width() + 25
+        desired_x = owner_top_left.x() + left_offset
         desired_y = owner_top_left.y() + self._owner.height() - self.height() - self._bottom_offset
         pos = self.clamp_to_screen(owner_top_left, QPoint(desired_x, desired_y), self.size())
         self.move(pos)
 
     def _on_timeout(self) -> None:
+        self._action_cb = None
         self.hide_animated(duration_ms=220)
 
     def hide_immediately(self) -> None:
         self._timer.stop()
+        self._action_cb = None
         stop_overlay_animation(self)
         self.hide()
 

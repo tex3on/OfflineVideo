@@ -76,3 +76,116 @@ def test_top_bar_stretch_keeps_add_files_button_compact(qapp: QApplication, tmp_
         if hasattr(svc, "db") and hasattr(svc.db, "close"):
             svc.db.close()
 
+
+def test_undo_toast_6s_deferred_deletions(qapp: QApplication, tmp_path: Path) -> None:
+    svc = LibraryService(tmp_path / "data")
+    _seed_videos(svc, tmp_path, count=3)
+    vids = svc.list_videos()
+    v1, v2, v3 = vids[0], vids[1], vids[2]
+
+    sub_dir = svc.data_dir / "subtitles" / str(v1.id)
+    sub_dir.mkdir(parents=True, exist_ok=True)
+    sub1_file = sub_dir / "ep1_en.srt"
+    sub1_file.write_text("1\n00:00:01,000 --> 00:00:03,000\nHello.\n", encoding="utf-8")
+    sub1 = svc.add_local_subtitle(
+        v1.id,
+        language_code="en",
+        language_label="English",
+        title="ep1_en",
+        file_path=sub1_file,
+        source_provider="local_file",
+    )
+
+    sub2_dir = svc.data_dir / "subtitles" / str(v2.id)
+    sub2_dir.mkdir(parents=True, exist_ok=True)
+    sub2_file = sub2_dir / "ep2_en.srt"
+    sub2_file.write_text("1\n00:00:01,000 --> 00:00:03,000\nWorld.\n", encoding="utf-8")
+    svc.add_local_subtitle(
+        v2.id,
+        language_code="en",
+        language_label="English",
+        title="ep2_en",
+        file_path=sub2_file,
+        source_provider="local_file",
+    )
+
+    bm = svc.add_bookmark(v1.id, 120.0, label="Intro")
+    svc.add_to_queue(v1.id)
+    svc.add_to_queue(v3.id)
+
+    win = MainWindow(svc, headless=True)
+    try:
+        win.show()
+        qapp.processEvents()
+
+        # 1. Local subtitle removal: file stays on disk during 6s window, Undo restores, expiry deletes file
+        win.open_info(v1.id)
+        qapp.processEvents()
+        win.info_view.panel._on_remove_local_sub(sub1.id)
+        qapp.processEvents()
+
+        assert win.toast.has_active_action()
+        assert win.toast._timer.interval() == 6000
+        assert svc.list_local_subtitles(v1.id) == []
+        assert sub1_file.exists(), "Subtitle file must NOT be deleted before 6s timer expires"
+
+        win.toast.action_button.click()
+        qapp.processEvents()
+        assert len(svc.list_local_subtitles(v1.id)) == 1
+        assert sub1_file.exists()
+
+        # Delete subtitle again and commit after 6s expiry -> file erased from disk
+        win.info_view.panel._on_remove_local_sub(sub1.id)
+        tok_sub = max(win._pending_undo_actions.keys())
+        assert sub1_file.exists()
+        win._commit_undo_action(tok_sub)
+        assert not sub1_file.exists(), "Subtitle file must be deleted once 6s expires"
+
+        # 2. Bookmark removal: Undo restores, expiry commits
+        win.info_view.panel._on_delete_bookmark(bm.id)
+        assert svc.list_bookmarks(v1.id) == []
+        assert win.toast.has_active_action()
+        win.toast.action_button.click()
+        qapp.processEvents()
+        assert len(svc.list_bookmarks(v1.id)) == 1
+
+        win.info_view.panel._on_delete_bookmark(bm.id)
+        tok_bm = max(win._pending_undo_actions.keys())
+        win._commit_undo_action(tok_bm)
+        assert svc.list_bookmarks(v1.id) == []
+
+        # 3. Clear queue: Undo restores order, expiry clears DB
+        win._select_nav_section("collections")
+        qapp.processEvents()
+        win.collections_view._on_clear_queue()
+        assert svc.list_queue() == []
+        assert win.toast.has_active_action()
+        win.toast.action_button.click()
+        qapp.processEvents()
+        assert [v.id for v in svc.list_queue()] == [v1.id, v3.id]
+
+        win.collections_view._on_clear_queue()
+        tok_q = max(win._pending_undo_actions.keys())
+        win._commit_undo_action(tok_q)
+        assert svc.list_queue() == []
+
+        # 4. Video deletion: subtitle files stay on disk during 6s window, Undo restores, expiry deletes files
+        win.library_view.handle_item_action("delete", v2.id)
+        assert svc.get_video(v2.id) is None
+        assert sub2_file.exists(), "Video's subtitle files must NOT be deleted before 6s timer expires"
+        assert win.toast.has_active_action()
+        win.toast.action_button.click()
+        qapp.processEvents()
+        assert svc.get_video(v2.id) is not None
+        assert sub2_file.exists()
+
+        win.library_view.handle_item_action("delete", v2.id)
+        tok_vid = max(win._pending_undo_actions.keys())
+        assert sub2_file.exists()
+        win._commit_undo_action(tok_vid)
+        assert not sub2_file.exists(), "Video's subtitle files must be deleted after 6s timer expires"
+    finally:
+        win.close()
+        if hasattr(svc, "db") and hasattr(svc.db, "close"):
+            svc.db.close()
+

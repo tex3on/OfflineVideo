@@ -43,6 +43,7 @@ from offline_video.ui.widgets import (
     NavRailButton,
     NavRailFrame,
     ToastOverlay,
+    UNDO_TOAST_DURATION_MS,
 )
 
 
@@ -70,6 +71,8 @@ class MainWindow(QMainWindow):
         self._active_workers: list[ImportFilesWorker] = []
         self._was_maximized_before_fs = False
         self._last_workspace_section = "home"
+        self._pending_undo_actions: dict[int, tuple[QTimer, object, object]] = {}
+        self._next_undo_token: int = 1
 
         self.setWindowTitle("OfflineVideo")
         self.setMinimumSize(1024, 640)
@@ -425,10 +428,82 @@ class MainWindow(QMainWindow):
         self.outer_stack.switch_to(self.workspace_shell, duration_ms=0)
         self.refresh_library()
 
-    def _on_video_deleted(self, _video_id: int) -> None:
+    def _on_video_deleted(self, video_id: int) -> None:
+        self.request_delete_video(video_id, from_info=True)
+
+    def request_delete_video(self, video_id: int, *, from_info: bool = False) -> int:
+        vid = int(video_id)
+        if getattr(self.player_view, "_video", None) is not None and self.player_view._video.id == vid:
+            self.player_view.engine.stop()
+        self.library_service.stage_delete_video(vid)
         self.refresh_library()
-        self._select_nav_section("library")
-        self.show_toast(i18n.tr("toast.deleted"), "info")
+        if from_info or self.workspace_stack.currentWidget() is self.info_view:
+            self._select_nav_section("library", direction="pop")
+
+        def _commit() -> None:
+            self.library_service.commit_delete_video(vid, delete_subtitles=True)
+
+        def _undo() -> None:
+            self.library_service.undo_delete_video(vid)
+            self.refresh_library()
+
+        return self.schedule_undoable_action(
+            i18n.tr("toast.deleted"),
+            commit_fn=_commit,
+            undo_fn=_undo,
+        )
+
+    def schedule_undoable_action(
+        self,
+        message: str,
+        *,
+        commit_fn,
+        undo_fn,
+        duration_ms: int = UNDO_TOAST_DURATION_MS,
+    ) -> int:
+        token = self._next_undo_token
+        self._next_undo_token += 1
+
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(lambda tok=token: self._commit_undo_action(tok))
+        self._pending_undo_actions[token] = (timer, commit_fn, undo_fn)
+        timer.start(max(600, int(duration_ms)))
+
+        bottom_off = 104 if self.outer_stack.currentWidget() is self.player_view else 24
+        self.toast.show_message(
+            message,
+            kind="info",
+            bottom_offset=bottom_off,
+            duration_ms=int(duration_ms),
+            action_text=i18n.tr("toast.undo"),
+            on_action=lambda tok=token: self.trigger_undo_action(tok),
+        )
+        return token
+
+    def _commit_undo_action(self, token: int) -> bool:
+        entry = self._pending_undo_actions.pop(int(token), None)
+        if entry is None:
+            return False
+        timer, commit_fn, _undo_fn = entry
+        timer.stop()
+        commit_fn()
+        return True
+
+    def trigger_undo_action(self, token: int) -> bool:
+        entry = self._pending_undo_actions.pop(int(token), None)
+        if entry is None:
+            return False
+        timer, _commit_fn, undo_fn = entry
+        timer.stop()
+        undo_fn()
+        return True
+
+    def flush_pending_undo_actions(self) -> None:
+        for tok in list(self._pending_undo_actions.keys()):
+            self._commit_undo_action(tok)
+        if hasattr(self.library_service, "flush_pending_deletions"):
+            self.library_service.flush_pending_deletions()
 
     def _on_search_changed(self, text: str) -> None:
         self.library_view.set_search_query(text)
@@ -690,6 +765,7 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.removeEventFilter(self)
+        self.flush_pending_undo_actions()
         self.info_view.cleanup_workers()
         self.player_view.shutdown()
         self.toast.hide_immediately()
