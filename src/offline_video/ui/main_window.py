@@ -276,6 +276,8 @@ class MainWindow(QMainWindow):
         self._import_status.setVisible(False)
         hl.addWidget(self._import_status)
 
+        hl.addStretch(1)
+
         self._add_files_btn = QPushButton("", bar)
         self._add_files_btn.setProperty("variant", "primary")
         self._add_files_btn.setCursor(Qt.CursorShape.PointingHandCursor)

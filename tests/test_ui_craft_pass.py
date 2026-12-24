@@ -57,3 +57,22 @@ def test_home_recently_added_responsive_columns_1024_1280_1920(qapp: QApplicatio
         win.close()
         if hasattr(svc, "db") and hasattr(svc.db, "close"):
             svc.db.close()
+
+
+def test_top_bar_stretch_keeps_add_files_button_compact(qapp: QApplication, tmp_path: Path) -> None:
+    svc = LibraryService(tmp_path / "data")
+    win = MainWindow(svc, headless=True)
+    try:
+        win.resize(1280, 780)
+        win.show()
+        qapp.processEvents()
+
+        btn_w = win._add_files_btn.width()
+        gap = win._add_files_btn.geometry().left() - win._search_edit.geometry().right()
+        assert btn_w < 240, f"Add Files button should stay compact, got width={btn_w}"
+        assert gap > 200, f"Expected stretch gap between search and Add Files, got gap={gap}"
+    finally:
+        win.close()
+        if hasattr(svc, "db") and hasattr(svc.db, "close"):
+            svc.db.close()
+
