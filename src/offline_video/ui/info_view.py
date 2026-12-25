@@ -1152,12 +1152,6 @@ class VideoInfoPanel(QWidget):
             key = f"ext:{sub.id}"
             row_frame = QFrame(self)
             row_frame.setObjectName("LocalSubRow")
-            row_frame.setStyleSheet(
-                f"QFrame#LocalSubRow {{ background-color: {theme.BG_SURFACE}; border: 1px solid {theme.BORDER_HAIRLINE}; border-radius: 7px; }}"
-            )
-            row = QHBoxLayout(row_frame)
-            row.setContentsMargins(10, 6, 8, 6)
-            row.setSpacing(8)
 
             if sub.language_code and sub.language_code != "und":
                 sub_lang = lang_mod.language_display_name(sub.language_code, ui_lang=ui_lang)
@@ -1167,7 +1161,6 @@ class VideoInfoPanel(QWidget):
             rb = QRadioButton(i18n.escape_mnemonic(sub_text), row_frame)
             rb.setChecked(active_key == key)
             rb.toggled.connect(lambda checked, k=key: checked and self._select_subtitle_key(k))
-            row.addWidget(rb, 1)
 
             exists = Path(sub.file_path).exists()
             badge = StatusBadge(
@@ -1175,28 +1168,64 @@ class VideoInfoPanel(QWidget):
                 kind="success" if exists else "error",
                 parent=row_frame,
             )
-            row.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
             pick_btn = QPushButton(
                 i18n.escape_mnemonic(i18n.tr("info.sub_active") if active_key == key else i18n.tr("info.sub_pick")),
                 row_frame,
             )
             pick_btn.setProperty("variant", "primary" if active_key == key else "")
+            if self.compact_drawer:
+                pick_btn.setProperty("compact_hud", "true")
             pick_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             pick_btn.clicked.connect(lambda _=False, k=key: self._select_subtitle_key(k))
-            row.addWidget(pick_btn)
 
+            sync_btn: QPushButton | None = None
             if exists and Path(sub.file_path).suffix.lower() in {".srt", ".vtt"}:
                 sync_btn = QPushButton(i18n.escape_mnemonic(i18n.tr("info.sub_resync")), row_frame)
+                if self.compact_drawer:
+                    sync_btn.setProperty("compact_hud", "true")
                 sync_btn.setCursor(Qt.CursorShape.PointingHandCursor)
                 sync_btn.clicked.connect(
                     lambda _=False, sid=sub.id, b=sync_btn: self._on_resync_local_sub(sid, b)
                 )
-                row.addWidget(sync_btn)
 
             del_btn = SvgIconButton("close", icon_size=14, min_size=(30, 30), parent=row_frame)
             del_btn.clicked.connect(lambda _=False, sid=sub.id: self._on_remove_local_sub(sid))
-            row.addWidget(del_btn)
+
+            if self.compact_drawer:
+                outer_col = QVBoxLayout(row_frame)
+                outer_col.setContentsMargins(10, 7, 8, 7)
+                outer_col.setSpacing(6)
+
+                top_row = QHBoxLayout()
+                top_row.setContentsMargins(0, 0, 0, 0)
+                top_row.setSpacing(8)
+                top_row.addWidget(rb, 1)
+                top_row.addWidget(del_btn)
+                outer_col.addLayout(top_row)
+
+                act_row = QHBoxLayout()
+                act_row.setContentsMargins(24, 0, 0, 0)
+                act_row.setSpacing(8)
+                if not exists:
+                    act_row.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
+                else:
+                    badge.hide()
+                act_row.addWidget(pick_btn)
+                if sync_btn is not None:
+                    act_row.addWidget(sync_btn)
+                act_row.addStretch(1)
+                outer_col.addLayout(act_row)
+            else:
+                row = QHBoxLayout(row_frame)
+                row.setContentsMargins(10, 6, 8, 6)
+                row.setSpacing(8)
+                row.addWidget(rb, 1)
+                row.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
+                row.addWidget(pick_btn)
+                if sync_btn is not None:
+                    row.addWidget(sync_btn)
+                row.addWidget(del_btn)
             self._local_subs_layout.addWidget(row_frame)
 
     def _on_resync_local_sub(self, subtitle_id: int, button: QPushButton) -> None:

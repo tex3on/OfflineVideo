@@ -849,6 +849,9 @@ class LibraryView(QWidget, _LibraryContextHandlerMixin):
     add_files_requested = Signal()
     toast_requested = Signal(str, str)
 
+    _GRID_CARD_WIDTH = 250
+    _GRID_SPACING = 14
+
     def __init__(self, library_service: LibraryService, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.library_service = library_service
@@ -862,6 +865,9 @@ class LibraryView(QWidget, _LibraryContextHandlerMixin):
         self._selected_series: str | None = None
         self._selected_season: int | None = None
         self._selected_video_id: int | None = None
+        self._active_grid: QGridLayout | None = None
+        self._active_grid_cards: list[QWidget] = []
+        self._active_grid_cols: int = 0
 
         self._build_ui()
         self.retranslate_ui()
@@ -936,9 +942,72 @@ class LibraryView(QWidget, _LibraryContextHandlerMixin):
         self._content_lay.setContentsMargins(0, 8, 0, 28)
         self._content_lay.setSpacing(14)
         self._scroll.setWidget(self._content)
+        self._scroll.viewport().installEventFilter(self)
         root.addWidget(self._scroll, 1)
 
         self._sync_filter_styles()
+
+    def _available_grid_width(self) -> int:
+        # root has 24px left + 24px right margins (=48px); _content_lay has 0px horizontal margins
+        vp_w = self._scroll.viewport().width()
+        own_w = self.width()
+        win = self.window()
+        if own_w >= 300:
+            inner_own = max(self._GRID_CARD_WIDTH, own_w - 48)
+            if vp_w >= self._GRID_CARD_WIDTH and abs(inner_own - vp_w) <= 32:
+                return vp_w
+            return inner_own
+        if win is not None and win is not self and win.width() >= 400:
+            nav = win.findChild(QWidget, "LeftNavRail")
+            rail_w = (nav.width() + 1) if (nav is not None and nav.width() >= 100) else 235
+            return max(self._GRID_CARD_WIDTH, win.width() - rail_w - 48)
+        return max(self._GRID_CARD_WIDTH, vp_w, own_w - 48)
+
+    def compute_grid_columns(self) -> int:
+        avail = self._available_grid_width()
+        return max(
+            1,
+            (avail + self._GRID_SPACING)
+            // (self._GRID_CARD_WIDTH + self._GRID_SPACING),
+        )
+
+    def _reflow_active_grid(self, cols: int) -> None:
+        if self._active_grid is None or not self._active_grid_cards:
+            return
+        max_prev = max(self._active_grid.columnCount(), self._active_grid_cols, cols) + 1
+        for c in range(max_prev):
+            self._active_grid.setColumnStretch(c, 0)
+        for card in self._active_grid_cards:
+            self._active_grid.removeWidget(card)
+        self._active_grid_cols = cols
+        for idx, card in enumerate(self._active_grid_cards):
+            self._active_grid.addWidget(
+                card,
+                idx // cols,
+                idx % cols,
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+            )
+        self._active_grid.setColumnStretch(cols, 1)
+
+    def _sync_grid_columns(self) -> None:
+        if self._active_grid is None or not self._active_grid_cards:
+            return
+        cols = self.compute_grid_columns()
+        if cols != self._active_grid_cols:
+            self._reflow_active_grid(cols)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self._scroll.viewport() and event.type() == QEvent.Type.Resize:
+            self._sync_grid_columns()
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._sync_grid_columns()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self._sync_grid_columns()
 
     def retranslate_ui(self) -> None:
         self._sort_lbl.setText(i18n.tr("lib.sort_label"))
@@ -1012,6 +1081,9 @@ class LibraryView(QWidget, _LibraryContextHandlerMixin):
         self._list_btn.set_icon_color(theme.ACCENT_PRIMARY if self._view_mode == "list" else theme.TEXT_SECONDARY)
 
     def refresh(self) -> None:
+        self._active_grid = None
+        self._active_grid_cards = []
+        self._active_grid_cols = 0
         _clear_layout(self._content_lay)
         effective_status = "all" if self._status_filter == "favorites" else self._status_filter
 
@@ -1070,26 +1142,29 @@ class LibraryView(QWidget, _LibraryContextHandlerMixin):
                 self._content_lay.addWidget(row)
         else:
             grid = QGridLayout()
-            grid.setSpacing(14)
-            cols = max(2, min(4, (self.width() - 48) // 265))
-            for idx, item in enumerate(items):
-                card = VideoCard(item, card_width=250, parent=self._content)
+            grid.setHorizontalSpacing(self._GRID_SPACING)
+            grid.setVerticalSpacing(self._GRID_SPACING)
+            self._active_grid = grid
+            for item in items:
+                card = VideoCard(item, card_width=self._GRID_CARD_WIDTH, parent=self._content)
                 card.play_requested.connect(self._on_play_item)
                 card.info_requested.connect(self.info_requested.emit)
                 card.context_action.connect(self.handle_item_action)
-                grid.addWidget(card, idx // cols, idx % cols)
+                self._active_grid_cards.append(card)
+            self._reflow_active_grid(self.compute_grid_columns())
             self._content_lay.addLayout(grid)
         self._content_lay.addStretch(1)
 
     def _render_series_groups(self, groups: list[SeriesGroup]) -> None:
         grid = QGridLayout()
-        grid.setSpacing(14)
-        cols = max(2, min(4, (self.width() - 48) // 265))
-        for idx, grp in enumerate(groups):
+        grid.setHorizontalSpacing(self._GRID_SPACING)
+        grid.setVerticalSpacing(self._GRID_SPACING)
+        self._active_grid = grid
+        for grp in groups:
             first_ep = next(iter(grp.seasons.values()))[0]
             card = QFrame(self._content)
             card.setObjectName("SeriesGroupCard")
-            card.setFixedWidth(250)
+            card.setFixedWidth(self._GRID_CARD_WIDTH)
             card.setCursor(Qt.CursorShape.PointingHandCursor)
             card.setStyleSheet(
                 f"QFrame#SeriesGroupCard {{ background-color: {theme.BG_SURFACE}; border: 1px solid {theme.BORDER_HAIRLINE}; border-radius: 8px; }}"
@@ -1122,8 +1197,9 @@ class LibraryView(QWidget, _LibraryContextHandlerMixin):
             open_btn.setStyleSheet("margin: 2px 10px 0 10px;")
             open_btn.clicked.connect(lambda _=False, s=grp.series_name: self._open_series(s))
             vl.addWidget(open_btn)
-            grid.addWidget(card, idx // cols, idx % cols)
+            self._active_grid_cards.append(card)
 
+        self._reflow_active_grid(self.compute_grid_columns())
         self._content_lay.addLayout(grid)
         self._content_lay.addStretch(1)
 

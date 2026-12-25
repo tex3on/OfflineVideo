@@ -29,13 +29,17 @@ def _set_windows_app_user_model_id() -> None:
 
 
 def _ensure_frozen_windows_shortcuts(service: LibraryService) -> None:
-    """Create Desktop and Start Menu shortcuts on first launch of a packaged Windows build."""
+    """Create or refresh Desktop and Start Menu shortcuts on launch of a packaged Windows build."""
     if sys.platform != "win32" or not getattr(sys, "frozen", False):
         return
     try:
-        if bool(service.get_setting("frozen_shortcuts_created", False)):
-            return
         exe_path = Path(sys.executable).resolve()
+        desktop_lnk = Path(os.path.expanduser("~")) / "Desktop" / "OfflineVideo.lnk"
+        if (
+            str(service.get_setting("frozen_shortcuts_exe", "") or "") == str(exe_path)
+            and desktop_lnk.exists()
+        ):
+            return
         ico_path = config.LOGO_DIR / "app_icon.ico"
         icon_ref = str(ico_path) if ico_path.exists() else str(exe_path)
         work_dir = str(exe_path.parent)
@@ -64,6 +68,7 @@ def _ensure_frozen_windows_shortcuts(service: LibraryService) -> None:
             check=False,
         )
         service.set_setting("frozen_shortcuts_created", True)
+        service.set_setting("frozen_shortcuts_exe", str(exe_path))
     except Exception:
         pass
 

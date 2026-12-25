@@ -349,3 +349,85 @@ def test_make_screenshots_foreground_activation_guard(qapp: QApplication, tmp_pa
         if hasattr(svc, "db") and hasattr(svc.db, "close"):
             svc.db.close()
 
+
+def test_saved_files_responsive_columns_and_ru_drawer_no_clipping(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    from PySide6.QtGui import QFontMetrics
+    from PySide6.QtWidgets import QFrame, QPushButton, QRadioButton
+
+    from offline_video.ui import i18n, theme
+
+    qapp.setStyleSheet(theme.build_app_stylesheet())
+    svc = LibraryService(tmp_path / "data")
+    _seed_videos(svc, tmp_path, count=8)
+    ep_path = tmp_path / "Suits 1-1.mp4"
+    ep_path.write_bytes(b"00")
+    ep = svc.add_file(
+        ep_path,
+        probe_result=ProbeResult(
+            duration_sec=2600.0,
+            file_size_bytes=1024,
+            container="mp4",
+            width=1920,
+            height=1080,
+            video_codec="h264",
+        ),
+    )
+    sub_file = tmp_path / "ep1.srt"
+    sub_file.write_text("1\n00:00:01,000 --> 00:00:03,000\nPilot.\n", encoding="utf-8")
+    svc.add_local_subtitle(
+        ep.id,
+        language_code="en",
+        language_label="English",
+        title="Suits.S01E01.srt",
+        file_path=sub_file,
+        source_provider="opensubtitles",
+    )
+
+    win = MainWindow(svc, headless=True)
+    try:
+        win.show()
+        win._select_nav_section("library")
+        qapp.processEvents()
+
+        # 1. Saved Files (LibraryView) responsive grid columns at 1024, 1280, 1920
+        for width, want_cols in ((1024, 2), (1280, 3), (1920, 6)):
+            win.resize(width, 840)
+            qapp.processEvents()
+            assert win.library_view.compute_grid_columns() == want_cols
+            assert win.library_view._active_grid_cols == want_cols
+
+        # 2. Russian compact InfoDrawer: steppers ("Сез. 1", "Эп. 1") and LocalSubRow ("Синхронизировать") fit without clipping
+        win.set_ui_language("ru")
+        win.resize(1024, 780)
+        win.player_view.engine.load = lambda *a, **kw: True
+        win.open_player(ep.id)
+        win.player_view.open_info_drawer()
+        qapp.processEvents()
+
+        pnl = win.player_view.info_drawer.panel
+        for stepper in (pnl._search_season_spin, pnl._search_episode_spin):
+            fm = QFontMetrics(stepper.spinbox.font())
+            shown = f"{stepper.prefix()}{stepper.value()}"
+            assert stepper.spinbox.width() >= fm.horizontalAdvance(shown) + 4, (
+                f"CompactStepper clipped {shown!r}: spin_w={stepper.spinbox.width()}, needed={fm.horizontalAdvance(shown)}"
+            )
+
+        rows = [r for r in pnl.findChildren(QFrame) if r.objectName() == "LocalSubRow"]
+        assert len(rows) == 1
+        rbs = rows[0].findChildren(QRadioButton)
+        assert rbs
+        rb_fm = QFontMetrics(rbs[0].font())
+        assert rbs[0].width() >= rb_fm.horizontalAdvance(rbs[0].text().replace("&&", "&")) + 22
+
+        resync_text = i18n.tr("info.sub_resync")
+        btns = [b for b in rows[0].findChildren(QPushButton) if resync_text in b.text()]
+        assert len(btns) == 1
+        btn_fm = QFontMetrics(btns[0].font())
+        assert btns[0].width() >= btn_fm.horizontalAdvance(resync_text) + 14
+    finally:
+        win.close()
+        if hasattr(svc, "db") and hasattr(svc.db, "close"):
+            svc.db.close()
+

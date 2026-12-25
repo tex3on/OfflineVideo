@@ -949,4 +949,9 @@ def build_app_stylesheet() -> str:
         padding: 4px 8px;
         font-size: 12px;
     }}
+    QFrame#LocalSubRow {{
+        background-color: {BG_SURFACE};
+        border: 1px solid {BORDER_HAIRLINE};
+        border-radius: 7px;
+    }}
     """

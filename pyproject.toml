@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "offline-video"
-version = "1.2.0"
+version = "1.2.1"
 description = "Offline movie and TV series player for Windows, macOS, and Android"
 readme = "README.md"
 license = { file = "LICENSE" }

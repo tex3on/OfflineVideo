@@ -1230,7 +1230,8 @@ class CompactStepper(QFrame):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("CompactStepper")
-        self.setFixedSize(fixed_width, 32)
+        self._base_width = int(fixed_width)
+        self.setFixedSize(self._base_width, 32)
         self._focused = False
 
         lay = QHBoxLayout(self)
@@ -1282,6 +1283,19 @@ class CompactStepper(QFrame):
 
         self._apply_frame_style()
         self._refresh_buttons()
+        self._sync_width()
+
+    def _sync_width(self) -> None:
+        fm = QFontMetrics(self._spin.font())
+        max_digits = max(abs(self._spin.maximum()), abs(self._spin.minimum()), 99)
+        sample = f"{self._spin.prefix()}{max_digits}"
+        needed = fm.horizontalAdvance(sample) + 58
+        self.setFixedWidth(max(self._base_width, needed))
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._sync_width()
 
     @property
     def spinbox(self) -> QSpinBox:
@@ -1296,6 +1310,7 @@ class CompactStepper(QFrame):
     def setRange(self, lo: int, hi: int) -> None:  # noqa: N802
         self._spin.setRange(int(lo), int(hi))
         self._refresh_buttons()
+        self._sync_width()
 
     def minimum(self) -> int:
         return self._spin.minimum()
@@ -1305,6 +1320,7 @@ class CompactStepper(QFrame):
 
     def setPrefix(self, prefix: str) -> None:  # noqa: N802
         self._spin.setPrefix(prefix)
+        self._sync_width()
 
     def prefix(self) -> str:
         return self._spin.prefix()

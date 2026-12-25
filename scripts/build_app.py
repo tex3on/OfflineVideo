@@ -66,7 +66,7 @@ def _patch_macos_retina_plist(app_bundle: Path) -> None:
     info["NSHighResolutionCapable"] = True
     info["NSPrincipalClass"] = "NSApplication"
     info["CFBundleDisplayName"] = "OfflineVideo"
-    info["CFBundleShortVersionString"] = "1.0.1"
+    info["CFBundleShortVersionString"] = "1.2.1"
     info["LSMinimumSystemVersion"] = "11.0"
     with plist_path.open("wb") as fp:
         plistlib.dump(info, fp)
