@@ -2,6 +2,7 @@ package com.offlinevideo.app
 
 import com.offlinevideo.app.core.FilenameParser
 import com.offlinevideo.app.model.VideoItem
+import com.offlinevideo.app.playback.shouldPauseOnStop
 import com.offlinevideo.app.subtitles.SubtitleAutoSync
 import com.offlinevideo.app.subtitles.SubtitleStorage
 import com.offlinevideo.app.ui.KinoMotion
@@ -245,5 +246,15 @@ class OfflineVideoAndroidTest {
             scope.cancel()
             tmpSub.delete()
         }
+    }
+
+    @Test
+    fun screenOffBackgroundAudioPolicyKeepsPlayingWhenEnabled() {
+        // Screen locked / app backgrounded with background audio ON (default) -> do NOT pause
+        assertFalse(shouldPauseOnStop(backgroundAudioEnabled = true, isActivityFinishing = false))
+        // Activity explicitly finishing -> pause/stop
+        assertTrue(shouldPauseOnStop(backgroundAudioEnabled = true, isActivityFinishing = true))
+        // User turned toggle OFF in Audio sheet -> pause on screen off
+        assertTrue(shouldPauseOnStop(backgroundAudioEnabled = false, isActivityFinishing = false))
     }
 }

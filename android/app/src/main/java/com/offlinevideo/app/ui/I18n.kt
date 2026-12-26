@@ -116,6 +116,7 @@ object I18n {
         "pl.style" to ("Стиль и синхрон" to "Style & Sync"),
         "pl.tools" to ("Скорость и утилиты" to "Speed & Tools"),
         "pl.night_mode" to ("Ночной режим (выравнивание речи)" to "Night Mode (dialogue leveling)"),
+        "pl.bg_audio" to ("Звук при выключенном экране" to "Play audio with screen off"),
         "pl.font_size" to ("Размер шрифта" to "Font Size"),
         "pl.bg_opacity" to ("Фон подложки" to "Box Opacity"),
         "pl.bottom_pos" to ("Отступ снизу" to "Bottom Margin"),

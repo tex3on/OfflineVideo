@@ -77,6 +77,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -105,6 +106,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -118,6 +120,8 @@ import com.offlinevideo.app.core.LibraryRepository
 import com.offlinevideo.app.model.LocalSubtitle
 import com.offlinevideo.app.model.SubtitleStyle
 import com.offlinevideo.app.model.VideoItem
+import com.offlinevideo.app.playback.PlaybackSessionHolder
+import com.offlinevideo.app.playback.shouldPauseOnStop
 import com.offlinevideo.app.subtitles.SubtitleAutoSync
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -157,6 +161,8 @@ fun PlayerScreen(
     var bookmarks by remember(currentVideoId) { mutableStateOf(repo.listBookmarks(currentVideoId)) }
     var style by remember { mutableStateOf(repo.getSubtitleStyle()) }
     var nightMode by remember { mutableStateOf(repo.getNightMode()) }
+    var backgroundAudio by remember { mutableStateOf(repo.getBackgroundAudio()) }
+    val currentBgAudio by rememberUpdatedState(backgroundAudio)
     var subReloadNonce by remember { mutableIntStateOf(0) }
 
     var isPlaying by remember { mutableStateOf(true) }
@@ -189,9 +195,7 @@ fun PlayerScreen(
     }
 
     val exoPlayer = remember {
-        ExoPlayer.Builder(context).build().apply {
-            playWhenReady = true
-        }
+        PlaybackSessionHolder.acquirePlayer(context)
     }
 
     var loudnessEnhancer by remember { mutableStateOf<LoudnessEnhancer?>(null) }
@@ -211,7 +215,14 @@ fun PlayerScreen(
     }
 
     fun buildPreparedMediaItem(v: VideoItem, subs: List<LocalSubtitle>, st: SubtitleStyle): MediaItem {
-        val builder = MediaItem.Builder().setUri(Uri.parse(v.uriString))
+        val metadata = MediaMetadata.Builder()
+            .setTitle(v.displayTitle)
+            .setSubtitle(v.seriesName.ifBlank { "OfflineVideo" })
+            .setArtist(v.seriesName.ifBlank { "OfflineVideo" })
+            .build()
+        val builder = MediaItem.Builder()
+            .setUri(Uri.parse(v.uriString))
+            .setMediaMetadata(metadata)
         val key = v.selectedSubtitleKey
         if (key.startsWith("ext:")) {
             val sid = key.removePrefix("ext:").toLongOrNull()
@@ -330,9 +341,31 @@ fun PlayerScreen(
         }
         exoPlayer.addListener(listener)
         val lifeObs = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                exoPlayer.pause()
-                persistNow()
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    persistNow()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    persistNow()
+                    val finishing = activity?.isFinishing == true
+                    if (shouldPauseOnStop(currentBgAudio, finishing)) {
+                        exoPlayer.pause()
+                    } else {
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                            .build()
+                    }
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (exoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO)) {
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+                            .build()
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(lifeObs)
@@ -342,7 +375,7 @@ fun PlayerScreen(
             lifecycleOwner.lifecycle.removeObserver(lifeObs)
             exoPlayer.removeListener(listener)
             runCatching { loudnessEnhancer?.release() }
-            exoPlayer.release()
+            PlaybackSessionHolder.releaseAll(context)
         }
     }
 
@@ -673,6 +706,7 @@ fun PlayerScreen(
                 "audio" -> AudioAndNightSheet(
                     tracks = exoPlayer.currentTracks,
                     nightMode = nightMode,
+                    backgroundAudio = backgroundAudio,
                     lang = lang,
                     onSelectAudioGroup = { groupIndex ->
                         val audioGroups = exoPlayer.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
@@ -688,6 +722,10 @@ fun PlayerScreen(
                     onToggleNightMode = { enabled ->
                         nightMode = enabled
                         repo.setNightMode(enabled)
+                    },
+                    onToggleBackgroundAudio = { enabled ->
+                        backgroundAudio = enabled
+                        repo.setBackgroundAudio(enabled)
                     },
                 )
                 "subs" -> SubtitlesPickerSheet(
@@ -942,9 +980,11 @@ private fun VelocityTiltSeekBar(
 private fun AudioAndNightSheet(
     tracks: Tracks,
     nightMode: Boolean,
+    backgroundAudio: Boolean,
     lang: String,
     onSelectAudioGroup: (Int) -> Unit,
     onToggleNightMode: (Boolean) -> Unit,
+    onToggleBackgroundAudio: (Boolean) -> Unit,
 ) {
     val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -965,8 +1005,12 @@ private fun AudioAndNightSheet(
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            Text(I18n.tr("pl.night_mode", lang), fontSize = 14.sp)
+            Text(I18n.tr("pl.night_mode", lang), fontSize = 14.sp, modifier = Modifier.weight(1f).padding(end = 12.dp))
             Switch(checked = nightMode, onCheckedChange = onToggleNightMode)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+            Text(I18n.tr("pl.bg_audio", lang), fontSize = 14.sp, modifier = Modifier.weight(1f).padding(end = 12.dp))
+            Switch(checked = backgroundAudio, onCheckedChange = onToggleBackgroundAudio)
         }
     }
 }

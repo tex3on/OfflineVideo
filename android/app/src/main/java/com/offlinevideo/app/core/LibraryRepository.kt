@@ -787,6 +787,9 @@ class LibraryRepository(context: Context) {
     fun getNightMode(): Boolean = getSettingString("night_mode", "false") == "true"
     fun setNightMode(enabled: Boolean) = setSettingString("night_mode", enabled.toString())
 
+    fun getBackgroundAudio(): Boolean = getSettingString("background_audio", "true") != "false"
+    fun setBackgroundAudio(enabled: Boolean) = setSettingString("background_audio", enabled.toString())
+
     fun getSubtitleStyle(): SubtitleStyle {
         val raw = getSettingString("subtitle_style", "")
         if (raw.isBlank()) return SubtitleStyle()
